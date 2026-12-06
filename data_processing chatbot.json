@@ -1,0 +1,1291 @@
+{
+  "name": "data_processing chatbot",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "a4f316d6-b9bf-4ee2-9939-8158efacaf98",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst queries = [\n  {\n    query: \"Lee Kuan Yew historical speeches transcripts\",\n    category: \"speech\",\n    domains: [\"nas.gov.sg\"]\n  },\n  {\n    query: \"Lee Kuan Yew interviews and dialogues transcript\",\n    category: \"interview\",\n    domains: [\"nas.gov.sg\", \"pmo.gov.sg\"]\n  },\n  {\n    query: \"Lee Kuan Yew articles essays written by Lee Kuan Yew\",\n    category: \"article\",\n    domains: [\"nas.gov.sg\", \"nlb.gov.sg\"]\n  },\n  {\n    query: \"Lee Kuan Yew memoirs authorized excerpts\",\n    category: \"memoir\",\n    domains: [\"nlb.gov.sg\", \"books.google.com\"]\n  }\n];\n\nreturn queries.map(query => ({\n  json: query\n}));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "7b3a1f7b-7cf3-4ffb-99cb-a1bb3af52beb",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.tavily.com/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  query: $json.query,\n  search_depth: \"basic\",\n  max_results: 10,\n  include_domains: $json.domains,\n  include_answer: false,\n  include_raw_content: false\n} }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        0
+      ],
+      "id": "72884715-6551-4728-9a63-cd450987c295",
+      "name": "HTTP Request",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "ixTeQOqfQHzDeEDY",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst items = $input.all();\n\nconst allowedDomains = [\n  \"nas.gov.sg\",\n  \"pmo.gov.sg\",\n  \"nlb.gov.sg\",\n  \"books.google.com\"\n];\n\nconst MIN_SCORE = 0.5;\nconst documents = new Map();\n\nfunction parseUrl(value) {\n  if (typeof value !== \"string\") return null;\n\n  const match = value.trim().match(\n    /^(https?):\\/\\/([a-z0-9.-]+)(?::\\d+)?([/?#].*)?$/i\n  );\n\n  if (!match) return null;\n\n  const domain = match[2]\n    .toLowerCase()\n    .replace(/^www\\./, \"\");\n\n  const normalizedUrl = value\n    .trim()\n    .split(\"#\")[0];\n\n  const pathname = (match[3] || \"/\")\n    .split(\"?\")[0]\n    .split(\"#\")[0];\n\n  return {\n    domain,\n    normalizedUrl,\n    pathname\n  };\n}\n\nfor (const item of items) {\n  const results = item.json.results || [];\n\n  for (const result of results) {\n    if (!result.url || !result.title) continue;\n\n    const parsed = parseUrl(result.url);\n\n    if (!parsed) continue;\n\n    const isAllowed = allowedDomains.some(\n      allowed =>\n        parsed.domain === allowed ||\n        parsed.domain.endsWith(\".\" + allowed)\n    );\n\n    if (!isAllowed) continue;\n\n    const score = Number(result.score ?? 0);\n\n    if (!Number.isFinite(score) || score < MIN_SCORE) {\n      continue;\n    }\n\n    const document = {\n      title: result.title.trim(),\n      url: parsed.normalizedUrl,\n      domain: parsed.domain,\n      snippet: result.content || \"\",\n      relevance_score: score,\n      search_query: item.json.query || \"\",\n      file_type: parsed.pathname\n        .toLowerCase()\n        .endsWith(\".pdf\") ? \"pdf\" : \"html\",\n      collected_at: new Date().toISOString()\n    };\n\n    const existing = documents.get(\n      parsed.normalizedUrl\n    );\n\n    if (!existing || score > existing.relevance_score) {\n      documents.set(\n        parsed.normalizedUrl,\n        document\n      );\n    }\n  }\n}\n\nconst output = [...documents.values()]\n  .sort(\n    (a, b) => b.relevance_score - a.relevance_score\n  );\n\nreturn output.map(document => ({\n  json: document\n}));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "51637cb8-e705-471c-8996-2220f13c6e24",
+      "name": "Filter & Deduplication"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.file_type }}",
+                    "rightValue": "pdf",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "57c331f2-9b19-480a-abd4-43f2ecfd1dc6"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "PDF"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "328bcb8e-728f-455c-bd6e-8d4f57658387",
+                    "leftValue": "={{ $json.file_type }}",
+                    "rightValue": "html",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "HTML"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        896,
+        0
+      ],
+      "id": "0a69f33a-0474-41aa-be72-ceeb2476c157",
+      "name": "Switch Document Type"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1344,
+        -96
+      ],
+      "id": "62c70446-4162-4e15-b80e-f6ed2bbcf4ab",
+      "name": "Download PDF",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        1568,
+        -192
+      ],
+      "id": "028809fe-2517-4538-b065-99d4a32d43be",
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst items = $input.all();\n\nconst documents = [];\n\nfor (let i = 0; i < items.length; i++) {\n  const extracted = items[i].json;\n\n  // Retrieve original document metadata\n  const source = $(\"Download PDF\").itemMatching(i).json;\n\n  const content = (extracted.text || \"\")\n    .replace(/\\r\\n/g, \"\\n\")\n    .replace(/\\u0000/g, \"\")\n    .replace(/[ \\t]+/g, \" \")\n    .replace(/\\n{3,}/g, \"\\n\\n\")\n    .trim();\n\n  documents.push({\n    json: {\n      title: (\n      source.title &&\n      !/^https?:\\/\\//i.test(source.title)\n    )\n      ? source.title\n      : content\n          .replace(/^\\s*\\d+\\s*\\n/, \"\")\n          .split(/\\n\\s*\\n/)[0]\n          .replace(/\\s+/g, \" \")\n          .slice(0, 200)\n          .trim() || \"Untitled Document\",\n      url: source.url || \"\",\n      domain: source.domain || \"\",\n      file_type: \"pdf\",\n      relevance_score: source.relevance_score ?? null,\n      page_count: extracted.numpages ?? null,\n      content: content,\n      character_count: content.length,\n      word_count: content.split(/\\s+/)\n        .filter(Boolean).length,\n      extraction_status: content.length >= 300\n        ? \"success\"\n        : \"needs_review\",\n      extracted_at: new Date().toISOString()\n    },\n    pairedItem: { item: i }\n  });\n}\n\nreturn documents;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        -192
+      ],
+      "id": "f8458f9a-c32f-4d17-9605-949299357fb7",
+      "name": "Normalize PDF Documents"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        0
+      ],
+      "id": "3b2cc41f-676b-4838-9571-218f1fa4a5bd",
+      "name": "Limit1"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "html"
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1344,
+        96
+      ],
+      "id": "4ad6e9b0-c19d-4650-9ea7-ccfdca7bfd2c",
+      "name": "Download HTML",
+      "disabled": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "extractHtmlContent",
+        "dataPropertyName": "html",
+        "extractionValues": {
+          "values": [
+            {
+              "key": "content",
+              "cssSelector": "body",
+              "skipSelectors": "script, style, nav, footer"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.html",
+      "typeVersion": 1.3,
+      "position": [
+        1568,
+        0
+      ],
+      "id": "6321b998-f9da-4c20-a4e4-852a53107586",
+      "name": "HTML",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst items = $input.all();\n\nconst MIN_WORD_COUNT = 200;\nconst seenContent = new Set();\n\nreturn items.map((item, index) => {\n  const doc = item.json;\n  const errors = [];\n\n  const content = String(doc.content || \"\").trim();\n  const wordCount = content.split(/\\s+/)\n    .filter(Boolean).length;\n\n  // Validate required metadata\n  if (!doc.title?.trim()) {\n    errors.push(\"Missing document title\");\n  }\n\n  if (!doc.url?.trim()) {\n    errors.push(\"Missing source URL\");\n  }\n\n  // Validate content length\n  if (wordCount < MIN_WORD_COUNT) {\n    errors.push(\"Insufficient document content\");\n  }\n\n  // Detect blocked or invalid pages\n  const blockedPatterns = [\n    /javascript is disabled/i,\n    /verify that you're not a robot/i,\n    /access denied/i,\n    /captcha/i\n  ];\n\n  if (blockedPatterns.some(p => p.test(content))) {\n    errors.push(\"Blocked or invalid content\");\n  }\n\n  // Detect identical document content\n  const normalizedContent = content\n    .toLowerCase()\n    .replace(/\\s+/g, \" \")\n    .trim();\n\n  if (seenContent.has(normalizedContent)) {\n    errors.push(\"Duplicate document content\");\n  }\n\n  if (errors.length === 0) {\n    seenContent.add(normalizedContent);\n  }\n\n  return {\n    json: {\n      ...doc,\n      word_count: wordCount,\n      character_count: content.length,\n      validation_status: errors.length === 0\n        ? \"valid\"\n        : \"invalid\",\n      validation_errors: errors,\n      validated_at: new Date().toISOString()\n    },\n    pairedItem: { item: index }\n  };\n});\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2016,
+        -192
+      ],
+      "id": "879a125e-8544-4696-b7ae-fc16fcbcebc4",
+      "name": "Validate Documents"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "8f5855f5-2f3c-457d-820a-40609e36a0df",
+              "leftValue": "={{ $json.validation_status }}",
+              "rightValue": "valid",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        2240,
+        -192
+      ],
+      "id": "9f70563f-d907-4f11-8135-e2f5cf9f5715",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "tableName": {
+          "__rl": true,
+          "value": "documents",
+          "mode": "list",
+          "cachedResultName": "documents"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreSupabase",
+      "typeVersion": 1.4,
+      "position": [
+        2912,
+        -256
+      ],
+      "id": "844d89d8-e45e-4cfa-8dca-8406890bcac8",
+      "name": "Supabase Vector Store",
+      "credentials": {
+        "supabaseApi": {
+          "id": "9mBaqi94UO8lGPn4",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "@n8n/n8n-nodes-langchain.embeddingsGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        2960,
+        -48
+      ],
+      "id": "2c970854-afab-48e5-ba4d-6a2c71ccee89",
+      "name": "Embeddings Google Gemini",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "s4R1WZF8CSSRhxOM",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "textSplittingMode": "custom",
+        "options": {
+          "metadata": {
+            "metadataValues": [
+              {
+                "name": "title",
+                "value": "={{ $json.title }}"
+              },
+              {
+                "name": "url",
+                "value": "={{ $json.url }}"
+              },
+              {
+                "name": "domain",
+                "value": "={{ $json.domain }}"
+              },
+              {
+                "name": "file_type",
+                "value": "={{ $json.file_type }}"
+              },
+              {
+                "name": "page_count",
+                "value": "={{ $json.page_count }}"
+              },
+              {
+                "name": "relevance_score",
+                "value": "={{ $json.relevance_score }}"
+              },
+              {}
+            ]
+          }
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1.1,
+      "position": [
+        3088,
+        0
+      ],
+      "id": "79bbcd11-aee4-4f25-9d45-1b9b44958bcf",
+      "name": "Default Data Loader"
+    },
+    {
+      "parameters": {
+        "chunkSize": 1500,
+        "chunkOverlap": 200,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.textSplitterRecursiveCharacterTextSplitter",
+      "typeVersion": 1,
+      "position": [
+        3184,
+        208
+      ],
+      "id": "a46871c8-1d00-4dde-8c6c-b17aed792826",
+      "name": "Recursive Character Text Splitter"
+    },
+    {
+      "parameters": {
+        "options": {
+          "reset": false
+        }
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2688,
+        -192
+      ],
+      "id": "b16ed1a0-caa1-40fd-a70a-bbdd794819c6",
+      "name": "Loop Over Items"
+    }
+  ],
+  "pinData": {
+    "HTTP Request": [
+      {
+        "json": {
+          "query": "Lee Kuan Yew historical speeches transcripts",
+          "follow_up_questions": null,
+          "answer": null,
+          "images": [],
+          "results": [
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19661124c.pdf",
+              "title": "transcript of speech by mr. lee kuan yew on",
+              "content": "1 TRANSCRIPT OF SPEECH BY MR. LEE KUAN YEW ON \"ACADEMIC FREEDOM AND SOCIAL RESPONSIBILITY\" AT THE HISTORICAL SOCIETY, UNIVERSITY OF SINGAPORE HELD ON 24TH NOVEMBER, 1966. [...] LKY/1966/LKYl124A.DOC [...] ancient history of Greece and the Egyptians when, in fact, man is reaching out for the moon and the stars?",
+              "score": 0.65951484,
+              "raw_content": null,
+              "id": "5ef128-00"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19680907.pdf",
+              "title": "transcript of speech by the prime minister, mr. lee kuan yew, at the ...",
+              "content": "1 lky\\1968\\lky0907.doc TRANSCRIPT OF SPEECH BY THE PRIME MINISTER, MR. LEE KUAN YEW, AT THE REUNION DINNER OF ST. ANDREW’S OLD BOYS’ ASSOCIATION ON 7TH SEPTEMBER, 1968 Mr. President, Ladies and Gentlemen, All new countries face the grave problem of identity. For they invariably embrace more than one race or tribe within their natural boundaries inherited from a colonial power. Recently someone asked in the newspaper, “What is a Singaporean? And if there is such a thing, then why ask what his [...] Empire. Once upon a time, if you were a citizen of Rome, even if you were not a Roman, then 2 lky\\1968\\lky0907.doc you were part of the system. For Roman citizenship was a concept that extended beyond ethnic boundaries. But when an empire is ended, over 100,000 Kenyans of Indian origin, who had opted for British nationality, found that the undertaking could not be met. [...] why ask what his race is?” If you ask an Ibo today, “Are you a Nigerian?”, I think it would be extremely difficult to get him to admit that he is. This problem arises whenever an era of relative stability comes to an end. When an empire comes to an end, with it ends all the universal concepts which an imperial system establishes between heterogeneous ethnic, cultural, linguistic and religious groups. This was what happened with the Roman Empire. So it is with the British Empire. Once upon a",
+              "score": 0.6572085,
+              "raw_content": null,
+              "id": "c25594-01"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19651211c.pdf",
+              "title": "transcript of the speech by the prime minister mr. lee",
+              "content": "1 lky\\1965\\lky1211c.doc TRANSCRIPT OF THE SPEECH BY THE PRIME MINISTER MR. LEE KUAN YEW, IN ENGLISH AT THE SERANGOON GARDENS CIRCUS ON SATURDAY, 11TH DECEMBER, 1965.\nFriends and fellow citizens, May I briefly sum up the points which I made (in Malay).\nFirst, the conditions obtained two and a half years ago, in June 1963, when I came here, and the conditions today are entirely different. The world has changed -- and changed very much for us. [...] 2 lky\\1965\\lky1211c.doc We wanted Malaysia to belong to all Malaysians. It led to a lot of trouble, a lot of debate, threats of blood-shed and so on. Finally, we got expelled. Never mind: that is not the end of the story. This is the beginning of a new chapter. [...] Now, to begin with, we are responsible for our own separate destiny: we are independent. Not that we sought it; but independence was thrust upon us. As the saying goes, \"Some are born great, some achieve greatness; some have greatness thrust upon them\". Similarly, we had independence thrust upon us ...\nAnd if it must be so, then I say, \"Right. So be it. It is mine: I keep it; I defend it -- for you, for me\". It belongs to all Singaporeans.",
+              "score": 0.64712954,
+              "raw_content": null,
+              "id": "592c56-02"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19680824.pdf",
+              "title": "transcript of speech by the prime minister, mr. lee kuan yew, at the ...",
+              "content": "1 lky\\1968\\lky0824.doc TRANSCRIPT OF SPEECH BY THE PRIME MINISTER, MR. LEE KUAN YEW, AT THE NATIONAL DAY CELEBRATIONS HELD AT THE INDIAN ASSOCIATION ON 24TH AUGUST, 1968 Mr. President, Friends and Fellow-citizens, Not many countries of the world have their people living a better and more peaceful life after taking over power from European colonial administration. Every time an empire comes to an end, instability, disturbance and turbulence follow. It is the business of finding a new equilibrium. [...] 2 lky\\1968\\lky0824.doc You know the troubles in Ceylon where language and religion became an issue. You know the history of the migrant community in Burma when they were asked to leave. You know the present troubles of Nigeria. And it all happened when the Roman Empire broke up. [...] 5 lky\\1968\\lky0824.doc In the years to come those who succeed you, as those who succeed me in office, should find this a more and more a homogenous community.\nNobody demands that we should all look like one another. Nobody demands that we should all be put in the melting pot and churned up into one uniform mass.\nBut we ought to be thinking the same thoughts about our common interests in the progress and prosperity of Singapore.",
+              "score": 0.6425446,
+              "raw_content": null,
+              "id": "511c36-03"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19660810.pdf",
+              "title": "transcript of speech made by the prime minister, mr. lee kuan yew, at ...",
+              "content": "1 LKY/1966/LKY0810.DOC TRANSCRIPT OF SPEECH MADE BY THE PRIME MINISTER, MR.\nLEE KUAN YEW, AT QUEENSTOWN COMMUNITY CENTRE ON 10TH AUGUST, 1966. [...] 4 LKY/1966/LKY0810.DOC Seven years ago, when we took office, we were building primary schools just to give the boys and girls a place in school. But we are now building secondary schools and no more primary schools because we have enough of them. And, fortunately, the population is not increasing as rapidly as it used to. [...] Every year, we must use our time better than the average person uses it in this part of the world. And we can. What we have done in the past, we can improve and do better in the future.\n3 LKY/1966/LKY0810.DOC I do not think there is anything more important than to breed a generation that is conscious of what it has and what it must do to preserve and improve upon what it has.",
+              "score": 0.6327297,
+              "raw_content": null,
+              "id": "9079d3-04"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19651015.pdf",
+              "title": "transcript of a speech made by the prime minister",
+              "content": "1 lky\\1965\\lky1015.doc TRANSCRIPT OF A SPEECH MADE BY THE PRIME MINISTER, MR. LEE KUAN YEW, WHEN HE OPENED TRADE UNION HOUSE AND SINGAPORE CONFERENCE HALL AT SHENTON WAY ON 15TH OCTOBER, 1965. [...] We are accustomed in Singapore to working overtime -- without claiming overtime: Ministers, permanent secretaries and the rest. They slapped the tariffs on Saturday. We worked that Saturday and Sunday, we clamped it down on Monday; and no overtime was asked for.\nI say to the world: nobody owes me a living; nobody owes my countrymen a living. But we intend to bail ourselves out. We are not looking for anybody to bail us out. [...] One of the most compelling factors why we went into Malaysia was because we wanted to have the broader base so that industrialisation and capital 5 lky\\1965\\lky1015.doc accumulation can take place with less sacrifice. But, it is not to be. We have got to do it the hard way.",
+              "score": 0.6304574,
+              "raw_content": null,
+              "id": "68a6c3-05"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19681015b.pdf",
+              "title": "TRANSCRIPT OF SPEECH BY THE PRIME MINISTER, MR. LEE ...",
+              "content": "1 lky\\1968\\lky1015B.doc TRANSCRIPT OF SPEECH BY THE PRIME MINISTER, MR. LEE KUAN YEW, AT THE STATE BANQUET GIVEN BY THE JAPANESE PRIME MINISTER, MR. EISAKU SATO, IN TOKYO ON 15TH OCTOBER, 1968 Mr. Prime Minister, Mrs. Sato, Your Excellencies, Ladies and Gentlemen, My wife and I would like to thank you and your government for the warm welcome and hospitality which we have received since we arrived yesterday. [...] the Far East from Hong Kong to a big one they built in Singapore in the 1930s. If in the next three years, our economic growth can be sustained at over 9% per annum as it has done in the last three years, then all should be well. [...] Mr. Prime Minister, you have referred to the changes that have taken and will yet take place in Southeast Asia. They are part of a tide of history. Our connections with the British, who founded Singapore, are many and of mutual benefit. The departure of their forces at present planned for the end of 1971 does not mean the end of the many economic, educational and cultural links of value to both. However, it will mean a slowing of our rate or economic growth until the slack has been taken up.",
+              "score": 0.62555254,
+              "raw_content": null,
+              "id": "082269-06"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19660827.pdf",
+              "title": "1 LKY/1966/LKY0827.DOC",
+              "content": "1 LKY/1966/LKY0827.DOC TRANSCRIPT OF SPEECH BY THE PRIME MINISTER, MR. LEE KUAN YEW, AT THE INAUGURAL DINNER ORGANISED BY THE UNIVERSITY OF SINGAPORE BUSINESS ADMINISTRATION SOCIETY AT THE MANDARIN ROOM ON 27TH AUGUST, 1966.",
+              "score": 0.6173396,
+              "raw_content": null,
+              "id": "1428e4-07"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19650613.pdf",
+              "title": "1 lky\\1965\\lky0613",
+              "content": "1 lky\\1965\\lky0613 TRANSCRIPT OF SPEECH MADE BY THE PRIME MINISTER MR. LEE KUAN YEW AT THE TANJONG KATONG SCHOOL DURING HIS TOUR OF MOUNTBATTEN CONSTITUENCY ON 13 JUNE, 1965. Friends and fellow citizens: I feel particularly reassured this morning going around Mountbatten, not by the official handshake but by the faces I see behind the official handshakes. This is very important you know - the verve, the spirit, the resolve of a people. You see, what has been going on for the last few months has",
+              "score": 0.6103373,
+              "raw_content": null,
+              "id": "0bf5cd-08"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19651108.pdf",
+              "title": "transcript of a speech by the prime minister, mr. lee kuan",
+              "content": "1 lky\\1965\\lky1108.doc TRANSCRIPT OF A SPEECH BY THE PRIME MINISTER, MR. LEE KUAN YEW, AT THE OPENING CEREMONY OF EVERTON PARK HOUSING ESTATE ON 8TH NOVEMBER, 1965. [...] went'. There was the heap of discontented people, seething with revolt and violent revolution, causing riots, and when it came to the crunch 8 lky\\1965\\lky1108.doc and we said, \"Right, leave -- free land.\" they said, \"No. Please let me work in Singapore. It is a good life.\" And that is true. [...] world markets. In one year, more than 12,000 ships drop anchor in Singapore\". That is why you and I will be here a thousand years from now, unless you can take a pair of scissors and cut off Singapore and paste it in the South Pacific, then say \"solved\"; otherwise, we are here.",
+              "score": 0.6097566,
+              "raw_content": null,
+              "id": "c0aff0-09"
+            }
+          ],
+          "response_time": 1.63,
+          "request_id": "3f3ac7ef-e731-4ea2-a412-f8471c9d43c4"
+        },
+        "pairedItem": {
+          "item": 0
+        }
+      },
+      {
+        "json": {
+          "query": "Lee Kuan Yew interviews and dialogues transcript",
+          "follow_up_questions": null,
+          "answer": null,
+          "images": [],
+          "results": [
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/20080215994.htm",
+              "title": "TRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW'S INTERVIEW WITH ARNAUD DE BORCHGRAVE OF UPI ON 2 FEBRUARY 2008 AT ISTANA",
+              "score": 0.72603726,
+              "content": "Mr Lee:  Who will win?  Hillary or Obama?\n\n \n\nQ:  I think Obama.\n\n \n\nMr Lee:  You think so?  Hillary has the resources and the networks.\n\n \n\nQ:  Yes, but hes coming on very strong, sir.  Hes very good, hes got a beautiful manipulation of the English language, which helps.  We havent had someone like that for a long time and I think more and more people are\n\n \n\nMr Lee:  But the momentum is coming too late for him, isnt it?\n\n \n\nQ:  You think so, sir? [...] Mr Lee:  In his life?\n\n \n\nQ:  In his life.  When he comes into my office at nine oclock in the morning and he will say, guess what I read in the Singapore Straits Times today?  Hes covered the whole world on the Internet but never held a newspaper in his hands.\n\n \n\nMr Lee:  Oh dear.\n\n \n\nQ:  I know and you see that crisis in American newspapers everyday.\n\n \n\nMr Lee:  So, I am a dinosaur.\n\n \n\nQ:  Well, sir, I read seven newspapers everyday.  So, Im worse than a dinosaur. [...] Q:  What should we do in your judgment, sir, about the nuclear ambitions of Iran?\n\n \n\nMr Lee:  I think its a hell of another mess.  It may well be unstoppable now, you know.\n\n \n\nQ:  Thats my view.  The Shah told me that one day, Iran would be a nuclear power.  He told me that in 1972.",
+              "raw_content": null,
+              "id": "2271fe-00"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/20100920006/transcript_of_minister_mentor_lee_kuan_yew.pdf",
+              "title": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/20100920006/transcript_of_minister_mentor_lee_kuan_yew.pdf",
+              "score": 0.7221353,
+              "content": "1 TRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW’S INTERVIEW WITH SETH MYDANS OF NEW YORK TIMES & IHT ON 1 SEPTEMBER 2010. Mr Lee: “Thank you. When you are coming to 87, you are not very happy..” Q: “Not. Well you should be glad that you‟ve gotten way past where most of us will get.” Mr Lee: “That is my trouble. So, when is the last leaf falling?” Q: “Do you feel like that, do you feel like the leaves are coming off?” Mr Lee: “Well, yes. I mean I can feel the gradual decline of energy and vitality [...] said Don Quixote was your favourite?” Mr Lee: “Yes, I was just given the book, Don Quixote, a new translation.” Q: “But people might find that ironic because he was fantasist who did not realistically choose his projects and you are sort of the opposite?” Mr Lee: “No, no, you must have something fanciful and a flight of fancy. I had a colleague Rajaratnam who read Sci-Fi for his leisure.”‟ Q: “And you?”: Mr Lee: “No, I do not believe in Sci-Fi.” Q: “But you must have something to fantasise.” Mr [...] Q: “Converted your father?” Mr Lee: “Yes.” Q: “Well this happens when you get close to the end.” Mr Lee: “Well, but I do not know whether my father agreed. At that time he may have been beyond making a rational decision. My brother assumed that he agreed and converted him.” Q: “But…” 4 Mr Lee: “I am not converted.” Q: “But when you reach that stage, you may wonder more than ever what is next?” Mr Lee: “Well, what is next, I do not know. Nobody has ever come back. The Muslims say that there are",
+              "raw_content": null,
+              "id": "555d4b-01"
+            },
+            {
+              "url": "http://www.nas.gov.sg/archivesonline/data/pdfdoc/20100920006/transcript_of_minister_mentor_lee_kuan_yew.pdf",
+              "title": "http://www.nas.gov.sg/archivesonline/data/pdfdoc/20100920006/transcript_of_minister_mentor_lee_kuan_yew.pdf",
+              "score": 0.7216451,
+              "content": "1 TRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW’S INTERVIEW WITH SETH MYDANS OF NEW YORK TIMES & IHT ON 1 SEPTEMBER 2010. Mr Lee: “Thank you. When you are coming to 87, you are not very happy..” Q: “Not. Well you should be glad that you‟ve gotten way past where most of us will get.” Mr Lee: “That is my trouble. So, when is the last leaf falling?” Q: “Do you feel like that, do you feel like the leaves are coming off?” Mr Lee: “Well, yes. I mean I can feel the gradual decline of energy and vitality [...] said Don Quixote was your favourite?” Mr Lee: “Yes, I was just given the book, Don Quixote, a new translation.” Q: “But people might find that ironic because he was fantasist who did not realistically choose his projects and you are sort of the opposite?” Mr Lee: “No, no, you must have something fanciful and a flight of fancy. I had a colleague Rajaratnam who read Sci-Fi for his leisure.”‟ Q: “And you?”: Mr Lee: “No, I do not believe in Sci-Fi.” Q: “But you must have something to fantasise.” Mr [...] Q: “Converted your father?” Mr Lee: “Yes.” Q: “Well this happens when you get close to the end.” Mr Lee: “Well, but I do not know whether my father agreed. At that time he may have been beyond making a rational decision. My brother assumed that he agreed and converted him.” Q: “But…” 4 Mr Lee: “I am not converted.” Q: “But when you reach that stage, you may wonder more than ever what is next?” Mr Lee: “Well, what is next, I do not know. Nobody has ever come back. The Muslims say that there are",
+              "raw_content": null,
+              "id": "fba98f-02"
+            },
+            {
+              "url": "https://www.pmo.gov.sg/Newsroom/transcript-minister-mentor-lee-kuan-yews-interview-seth-mydans-new-york-times-iht-1",
+              "title": "Interview by MM Lee Kuan Yew with Seth Mydans of New York Times & IHT (Sep 2010) | Prime Minister's Office Singapore",
+              "score": 0.6943027,
+              "content": "Transcript of Minister Mentor Lee Kuan Yew’s interview with Seth Mydans of New York Times & IHT on 1 September 2010.\n\nThis article has been migrated from an earlier version of the site and may display formatting inconsistencies.\n\nMM Lee Kuan Yew: Thank you. When you are coming to 87, you are not very happy.\n\nSeth Mydans (New York Times & IHT): Not. Well you should be glad that you’ve gotten way past where most of us will get.\n\nMM Lee: That is my trouble. So, when is the last leaf falling? [...] Mr Mydans: Do you feel like that, do you feel like the leaves are coming off?\n\nMM Lee: Well, yes. I mean I can feel the gradual decline of energy and vitality and I mean generally every year when you know you are not on the same level as last year. But that is life.\n\nMr Mydans: My mother used to say never get old.\n\nMM Lee: Well, there you will try never to think yourself old. I mean I keep fit, I swim, I cycle.\n\nMr Mydans: And yoga, is that right? Meditation?\n\nMM Lee: Yes. [...] Mr Mydans: Converted your father?\n\nMM Lee: Yes.\n\nMr Mydans: Well this happens when you get close to the end.\n\nMM Lee: Well, but I do not know whether my father agreed. At that time he may have been beyond making a rational decision. My brother assumed that he agreed and converted him.\n\nMr Mydans: But…\n\nMM Lee: I am not converted.\n\nMr Mydans: But when you reach that stage, you may wonder more than ever what is next?",
+              "raw_content": null,
+              "id": "a19f74-03"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/2000060202.htm",
+              "title": "Transcript of FEER's Interview with Senior Minister Lee Kuan Yew on 26 May 2000",
+              "score": 0.6796041,
+              "content": "SM LEE: Thats the crucial issue. I told Chiang Ching-kuo in mid-1980s: \"Why are you stopping your Chinese from going over?\" I made that same mistake until I visited China in 1976. I knew after that visit how stupid I was to rely on intelligence reports that Singaporeans would be subverted if they visit China. Any Singaporean visiting China would know that it's not for him. I said to Chiang, you've the opportunity to influence China's evolution. You've got professors who can go over and hold [...] SM LEE: Regional countries all support the one-China policy because they want to avoid what they fear is a costly and unnecessary conflict. They are concerned that the present stand-off makes China develop its amphibious and air forces to compel Taiwan to talk about reunification. Whether or not these forces are eventually used is another matter.\n\nREVIEW: So, this would focus the minds of the Taiwanese? [...] SM LEE: Yes. As I said to him (Lee), look, if they don't disintegrate, at some point you will have to talk. If they do disintegrate, whatever you have agreed will become invalid. But he was determined to push as far away from China as possible and showed it. Beijing responded by circumscribing Taiwan internationally. Now it's a difficult situation.",
+              "raw_content": null,
+              "id": "9c2c60-04"
+            },
+            {
+              "url": "https://www.pmo.gov.sg/newsroom/transcript-minister-mentor-lee-kuan-yews-interview-seth-mydans-new-york-times-iht-1",
+              "title": "Interview by MM Lee Kuan Yew with Seth Mydans of New York Times & IHT (Sep 2010) | Prime Minister's Office Singapore",
+              "score": 0.6668223,
+              "content": "Trusted websites (opens in new tab)\n\n# Interview by MM Lee Kuan Yew with Seth Mydans of New York Times & IHT (Sep 2010)\n\n12 September 2010\n\nPeople\n\nMM Lee Kuan Yew\n\nTopics\n\nFounding Fathers\n\nGovernance\n\nMulti-racial and multi-religious society\n\nTranscript of Minister Mentor Lee Kuan Yew’s interview with Seth Mydans of New York Times & IHT on 1 September 2010.\n\nThis article has been migrated from an earlier version of the site and may display formatting inconsistencies. [...] MM Lee Kuan Yew: Thank you. When you are coming to 87, you are not very happy.\n\nSeth Mydans (New York Times & IHT): Not. Well you should be glad that you’ve gotten way past where most of us will get.\n\nMM Lee: That is my trouble. So, when is the last leaf falling?\n\nMr Mydans: Do you feel like that, do you feel like the leaves are coming off? [...] MM Lee: Well, yes. I mean I can feel the gradual decline of energy and vitality and I mean generally every year when you know you are not on the same level as last year. But that is life.\n\nMr Mydans: My mother used to say never get old.\n\nMM Lee: Well, there you will try never to think yourself old. I mean I keep fit, I swim, I cycle.\n\nMr Mydans: And yoga, is that right? Meditation?\n\nMM Lee: Yes.\n\nMr Mydans: Tell me about meditation?",
+              "raw_content": null,
+              "id": "68581e-05"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/speeches/record-details/8088cce2-115d-11e3-83d5-0050568939ad",
+              "title": "TRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW’S INTERVIEW WITH …",
+              "score": 0.63906056,
+              "content": "Title: \n\nTRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW’S INTERVIEW WITH MARK JACOBSON FROM NATIONAL GEOGRAPHIC ON 6 JULY 2009 (FOR NATIONAL GEOGRAPHIC MAGAZINE JAN 2010 EDITION)\n\nCovering Date: \n\n06/07/2009\n\nSpeaker: \n\nLee, Kuan Yew\n\nDocument Number: \n\n20100104007\n\nConditions Governing Access: \n\nViewing permitted. Use and reproduction require written permission from copyright owner.\n\n Request a Copy \n\n Request a Copy \n\nProcessing of requests may require 3-5 working days [...] Related Speeches and Press Releases\n\nRelated records within Archives Online\n\nTRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW'S INTERVIEW WITH ARNAUD DE BORCHGRAVE OF UPI ON 2 FEBRUARY 2008 AT ISTANA\n\n...\n\nTRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW'S INTERVIEW WITH NIKKEI KEIZAI SHIMBUN ON 8 AUGUST 2005\n\n...\n\nTRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW’S INTERVIEW WITH SETH MYDANS OF NEW YORK TIMES & IHT ON 1 SEPTEMBER 2010\n\n... [...] ...\n\nTRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW'S INTERVIEW WITH ARNAUD DE BORCHGRAVE OF UPI ON 2 FEBRUARY 2008 AT ISTANA\n\n...\n\nTRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW'S INTERVIEW WITH HASLINDA AMIN OF BLOOMBERG NEWS ON 29 APRIL 2008 AT ISTANA\n\n...\n\n12345▶ Next 5\n\n Go To Page \n\n#### Explore the archives",
+              "raw_content": null,
+              "id": "016133-06"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/audiovisual_records/record-details/5208c9a1-1164-11e3-83d5-0050568939ad",
+              "title": "Prime Minister Lee Kuan Yew's Interview With BBC Programme ' …",
+              "score": 0.63815904,
+              "content": "This tape consists of a voice-cast from London to Radio Hong Kong, Radio Singapore and Radio …\n #### Prime Minister Lee Kuan Yew's Interview With BBC, London\n\n  1) Recording of a 'World News' programme in Malay by a BBC (London) broadcaster.\n  2) Following the …\n\n ‹\n ›\n\n #### TRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW'S INTERVIEW WITH KARISHMA VASWANI OF BBC ASIA BUSINESS REPORT ON 3 OCTOBER 2005\n\n  ...\n #### Prime Minister's Return from London - Members of the press [...] - To what extent has the Commonwealth become less valuable and interesting to PM Lee now that Britain does not have defence commitment in Southeast Asia?  \n  - Any progress made with regard to Rhodesia?  \n    \n  There are also light-hearted exchanges between the interviewer and PM Lee on the chain-smoking habit of Mr Harold Wilson, Britain's Prime Minister. [...] This is a recording of an interview given by PM Lee Kuan Yew for BBC's \"24 Hours Programme.\" The Prime Minister is in London for the 1969 Meeting of Commonwealth Prime Ministers.  \n    \n  Topics/questions include:  \n  - Whether the 1969 Meeting of Commonwealth Prime Minister has been worthwhile;  \n  - Anything useful done about Nigeria during the Meeting?  \n  - The subject of migration in East Africa;",
+              "raw_content": null,
+              "id": "52e554-07"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/speeches/record-details/72f7653a-115d-11e3-83d5-0050568939ad",
+              "title": "TRANSCRIPT OF AN INTERVIEW GIVEN BY THE PRIME MINISTER, MR.  …",
+              "score": 0.6378207,
+              "content": "About Speeches and Press Releases\n\nList of Speakers\n\nOrdering\n\nFAQs\n\nContact Us\n\nPDF\n\nClick to view text of speech / press release\n\nSpeech\n\nSingapore. Ministry of Culture\n\nTRANSCRIPT OF AN INTERVIEW GIVEN BY THE PRIME MINISTER, MR. LEE KUAN YEW, TO MR. ALI HAMDI EL GAMAL, CHIEF EDITOR OF THE EGYPTIAN NEWSPAPER, AL-AHRAM, ON THE 7TH OF MARCH, 1977, AT THE ISTANA ANNEXE. THE INTERVIEW WAS PUBLISHED IN THE NEWSPAPER EARLY THIS MONTH (APRIL)\n\n07/03/1977\n\nLee, Kuan Yew\n\nINTERVIEW\n\nlky19770307",
+              "raw_content": null,
+              "id": "469a99-08"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/speeches/record-details/73605fdf-115d-11e3-83d5-0050568939ad",
+              "title": "TRANSCRIPT OF PRIME MINISTER'S PRESS CONFERENCE ON SINGAPORE …",
+              "score": 0.59960234,
+              "content": "TRANSCRIPT OF THE PRIME MINISTER, MR. LEE KUAN YEW'S DISCUSSION WITH FIVE FOREIGN CORRESPONDENTS, RECORDED AT SBC ON 9 OCTOBER 1984\n  \nCONFERENCE/EXHIBITION/MEETING...\n\nTRANSCRIPT OF THE PRIME MINISTER, MR LEE KUAN YEW'S SPEECH AT THE POLITICAL STUDY CENTRE ON 16TH AUGUST, 1964, IN CONNECTION WITH THE SEMINAR ON \"THE CONCEPT OF DEMOCRACY\" ORGANISED BY THE JOINT COMMITTEE FOR RADIO COURSES.\n  \nCONFERENCE/EXHIBITION/MEETING... [...] Related Speeches and Press Releases\n\nRelated records within Archives Online\n\nTRANSCRIPT OF PRIME MINISTER'S PRESS INTERVIEW AT THE NAIROBI AIRPORT ON 13TH SEPTEMBER, 1970\n  \nINTERVIEW...\n\nTRANSCRIPT OF PRIME MINISTER, MR LEE KUAN YEW'S SPEECH AT THE QUAKERS' CONFERENCE OF YOUNG ASIAN LEADERS (1ST PLENARY MEETING) AT EUSOFF COLLEGE ON NOVEMBER 5, 1964.\n  \nCONFERENCE/EXHIBITION/MEETING... [...] TRANSCRIPT OF THE PRIME MINISTER, MR. LEE KUAN YEW, AT THE INSTITUTE OF ENGINEERS' DINNER, AT THE GOODWOOD PARK HOTEL, APRIL, 20, 1965\n  \nCONFERENCE/EXHIBITION/MEETING...\n\n1\n2\n3\n4\n5\n▶ Next 5\n\nGo To Page\n\n#### Explore the archives\n\nScroll to Top",
+              "raw_content": null,
+              "id": "8a06a5-09"
+            }
+          ],
+          "response_time": 0.42,
+          "request_id": "4c3e2109-c518-4f36-a243-3656516d567e"
+        },
+        "pairedItem": {
+          "item": 1
+        }
+      },
+      {
+        "json": {
+          "query": "Lee Kuan Yew articles essays written by Lee Kuan Yew",
+          "follow_up_questions": null,
+          "answer": null,
+          "images": [],
+          "results": [
+            {
+              "url": "https://www.nlb.gov.sg/main/book-detail?cmsuuid=2278ffc2-2a22-48a8-8e54-e7b07c8528e0",
+              "title": "The papers of Lee Kuan Yew : speeches, interviews and dialogues ...",
+              "content": "\"The volumes presented here show how Lee Kuan Yew has achieved his eminence. Containing ten volumes of speeches, press conferences and observations over a",
+              "score": 0.541227,
+              "raw_content": null,
+              "id": "c19e37-00"
+            },
+            {
+              "url": "https://www.nlb.gov.sg/main/about-us/press-room-and-publications/Our-Bookshelf/The-Papers-of-Lee-Kuan-Yew",
+              "title": "The Papers of Lee Kuan Yew: Speeches, Interviews and ...",
+              "content": "A compilation of all the speeches, interviews, and press conference presentations delivered by the late Prime Minister of Singapore Lee Kuan Yew",
+              "score": 0.5351592,
+              "raw_content": null,
+              "id": "d090f0-01"
+            },
+            {
+              "url": "https://www.nlb.gov.sg/main/article-detail?cmsuuid=5d7ebff1-0403-42bc-8f11-eee9f5967755",
+              "title": "Lee Kuan Yew",
+              "content": "Lee Kuan Yew, _The Singapore Story: Memoirs of Lee Kuan Yew_ (Singapore: Times Editions; Singapore Press Holdings, 1998), 26–27, 29, 35, 115, 394–98, 664–66. (Call no. RSING 959.57 LEE-[HIS])  \n  \nLee Kuan Yew,_From Third World to First: The Singapore Story, 1965–2000: Memoirs of Lee Kuan Yew_ (Singapore: Times Editions; Singapore Press Holdings, 2000), 96–97, 242–43. (Call no. RSING 959.57092 LEE-[HIS]) [...] Bertha Henson and Cherian George, “Between Close Friends,” _Straits Times_, 27 November 1990, 1. (From NewspaperSG)  \n  \nEdwin Lee, _Singapore: The Unexpected Nation_ (Singapore: Institute of Southeast Asian Studies, 2008), 182. (Call no. RSING 959.57 LEE-[HIS])  \n  \nLee Kuan Yew, “Choosing a Successful Successor,” _Petir_ (November 1990): 8. (Call no. RSING 329.95957 P) [...] Tom Plate, _Conversations With Lee Kuan Yew: Citizen Singapore: How To Build a Nation_ (Singapore: Marshall Cavendish Editions, 2010). (Call no. RSING 959.5705092 PLA-[HIS])  \n  \nS. J. Rodringuez, ed., _Lee Kuan Yew in His Own Words, Book 1, 1959 to 1970_ (Singapore: SJ & Gavin International, 2003). (Call no. RSING 959.57092 LEE-[HIS])  \n  \n_Success Stories: Lee Kuan Yew_ (Hong Kong: Radio Television Hong Kong, 2002), video recording. (Call no. RSING 959.57050924 SUC-[HIS])",
+              "score": 0.51180047,
+              "raw_content": null,
+              "id": "0a6c60-02"
+            },
+            {
+              "url": "https://eresources.nlb.gov.sg/publicationsg/details.html?uuid=fc8e2c14-40c4-409d-b71a-ac55f4008b32",
+              "title": "The papers of Lee Kuan Yew - Singapore",
+              "content": "A compilation of all the speeches, interviews, and press conference presentations delivered by the late Prime Minister of Singapore Lee Kuan Yew.",
+              "score": 0.47472247,
+              "raw_content": null,
+              "id": "643f1e-03"
+            },
+            {
+              "url": "https://reference.nlb.gov.sg/singapore/people/lee-kuan-yew",
+              "title": "Lee Kuan Yew | National Library of Singapore Reference Guides",
+              "content": "Mohd Guntor Sadali and Jamilah Mohd Hassan, eds. Kisah Singapura: memoir Lee Kuan Yew (opens in new tab) \\[The Singapore story: memoirs of Lee Kuan Yew]. Singapore: Times Media and Singapore Press Holdings, 2001. (Call no. Malay RSING 959.57 LEE-\\[HIS])\n\n## Publications in Mandarin\n\nThis book cover features a portrait of an older Asian man against a dark background, with prominent red and blue text. A red circular logo with \"SG 50\" is also visible. [...] Lee, Kuan Yew. From Third World to First: the Singapore Story, 1965-2000: Memoirs of Lee Kuan Yew (opens in new tab). Memorial edition. Singapore: Marshall Cavendish Editions and Straits Times Press, 2015. (Call no. RSING 959.5705092 LEE-\\[HIS])\n\nA book cover features a portrait of Lee Kuan Yew, with the title \"My Lifelong Challenge\" and \"Singapore's Bilingual Journey.\" [...] ## Publications in English\n\nThis book cover features a quote, the name \"LEE KUAN YEW\" in large font, and details about interviews and selections, including the foreword by Henry A. Kissinger.\n\nAllison, Graham and Robert D. Blackwill. Lee Kuan Yew: The Grand Master’s Insights on China, the United States, and the World (opens in new tab). With Ali Wynes. With a foreword by Henry Kissinger. Cambridge, Massachusetts: The MIT Press, 2020. (Call no. RSING 303.49090512 LEE)",
+              "score": 0.46806112,
+              "raw_content": null,
+              "id": "ad9b5a-04"
+            },
+            {
+              "url": "https://www.nlb.gov.sg/main/article-detail?cmsuuid=79e89b22-27ae-4eaf-955b-ce325fe3e04b",
+              "title": "Nation and Global City (1965 - Present)",
+              "content": "Documents the transfer of power from Mr Lee Kuan Yew to Mr Goh Chok Tong as Prime Minister. ... Author: Lee, K. Y.. Publisher: Singapore: Times Editions",
+              "score": 0.34037554,
+              "raw_content": null,
+              "id": "ada82e-05"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19661009a.pdf",
+              "title": "LKY/1966/LKY1009A.DOC",
+              "content": "1 LKY/1966/LKY1009A.DOC TRANSCRIPT OF A SPEECH MADE BY THE PRIME MINISTER, MR.\nLEE KUAN YEW, AT A SEMINAR ON “INTERNATIONAL RELATIONS”, HELD AT THE UNIVERSITY OF SINGAPORE ON 9TH OCTOBER, 1966.\nMr. Chairman, ladies and gentlemen, There are two things which we must always keep clearly in mind whenever we talk about the foreign policy of a particular country. [...] Why do I advocate these policies? Because I believe that is the policy that will lead to the maximum amount of happiness for the maximum number of people not only in Singapore but for a large number of others who live near us.\nLeaving that aside, there are two other factors which we should always bear in mind when we talk about the foreign policy of Singapore. [...] And I would say this: that a foreign policy for Singapore must be one as to encourage first, the major powers in this world to find it -- if not in their interests to help us -- at least in their interests not to have us go worse. This is important.\nIf you do not like me as I am, then just think of what a nasty business it could be if I am not what I am! This is the first point.",
+              "score": 0.28967303,
+              "raw_content": null,
+              "id": "326ed2-06"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19650316.pdf",
+              "title": "speech by mr. lee kuan yew, prime minister, of singapore, at the",
+              "content": "Europe used the Marshall Plan to save itself. The picture of a small nation, like Malaysia, forever dependent on Western military and economic succour and sustenance is not one that uplifts the soul. If Malaysia is to be perpetually dependent on Western aid for its survival, then she is hardly worth the effort. But I would like to explain why there are special factors in Malaysia which will make success the more likely. First, she has a plural society. The Malays and the indigenous people are [...] by a third power; second, the supremacy of one community over the others in Malaysia; and third, a drift towards segregation and ultimately the partition of Malaysia. All three have gruesome implications. And so there is no going back either for Malaysia or her friends. Any regret or vacillation at the cost of upholding Malaysia's integrity against Indonesian aggression, would bring catastrophic result for all of us. However divergent our views, we share a common interest to ensure that our [...] the only basis to build a more equal and just society. But let me admit that this plural society of Malaysia also in it lies the danger of her own destruction. If under external pressure of Indonesian confrontation, the leaders of the various communities in Malaysia respond not as Malaysians, but as so many Malays, Chinese, Indians and others, then the end must be disintegration. For instance, if the Malay leadership in Malaysia faced with Indonesian calls to Malay chauvinism tries to compete",
+              "score": 0.28676808,
+              "raw_content": null,
+              "id": "c88809-07"
+            },
+            {
+              "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/20120315002/media_release_lee_kuan_yew_water_prize_winner_2012_8_mar_2012.pdf",
+              "title": "Environmental Biotechnologist wins Lee Kuan Yew",
+              "content": "these bacteria. His ground-breaking work in marrying nature and engineering has formed the basis for many variants in use today and this technology is seeing increasing adoption worldwide. “I am truly humbled to receive one of the most prestigious awards recognised in the water industry and among our profession. With this award, I am further encouraged to ensure that my technologies and research will continue to help create more sustainable solutions that are applicable to our modern world [...] carbon compared to conventional processes. His process named Anammox can greatly reduce the overall energy consumption, chemical usage and carbon emissions of conventional used water treatment plant. The use of Anammox shortens the conventional used water treatment process, where the pollutant ammonia in used water is converted to harmless nitrogen gas, bypassing an intermediate nitrate form which occurs in the conventional used water treatment process. At the heart of the Anammox process is a [...] for the future sustainability of urbanised cities.” The road to the development of Anammox process was not an easy one. Although the theoretical possibility of such a process was theorised as early as the 1970s, it was only until the 1990s that researchers at the Delft University of Technology discovered the group of bacteria responsible for this phenomenon. Prof van Loosdrecht then devised the engineering tools and systems to deliberately harness the natural properties of these bacteria. His",
+              "score": 0.25183165,
+              "raw_content": null,
+              "id": "2737d1-08"
+            },
+            {
+              "url": "https://www.nlb.gov.sg/main/onesearch/result?q=&type=book&page=1&subject=Singapore--History",
+              "title": "Resources",
+              "content": "Archives Online Search and access archived photographs, maps, plans, official & private records, oral history & more.\n       National Library Online Check out National Library's digitised collections of heritage books, manuscripts, music, photographs, newspapers & more.\n       BiblioAsia Quarterly publication featuring articles on history, culture and heritage of Singapore within the larger Asian context.\n       Blogs Read the latest stories and fun facts from our shelves. [...] Image 7: Postcard Impression\n\n##### Postcard Impressions of Early 20th Century Singapore\n\nThis evocative collection of more than 150 picture postcards offers insight into Japanese society in Singapore in the late 19th and early 20th centuries from the Lim Shao Bin Collection in the National Library, Singapore.\n\n  \n\n##### Find Out More [...] Overview Overview about Institutions and Subsidaries.\n       National Archives of Singapore Custodian of Singapore's collective memory, ranging from government files, private memoirs, historical maps and more.\n       National Library of Singapore Singapore's national library with the largest public reference collection covering social sciences, local works and more.\n       Asian Film Archive Subsidiary of NLB that preserves the film heritage of Asian Cinema",
+              "score": 0.022328783,
+              "raw_content": null,
+              "id": "e70a96-09"
+            }
+          ],
+          "response_time": 1.64,
+          "request_id": "02dd8de6-0798-48c5-a56c-c9322fc7fe7f"
+        },
+        "pairedItem": {
+          "item": 2
+        }
+      },
+      {
+        "json": {
+          "query": "Lee Kuan Yew memoirs authorized excerpts",
+          "follow_up_questions": null,
+          "answer": null,
+          "images": [],
+          "results": [
+            {
+              "url": "https://books.google.com/books/about/The_Singapore_Story_Memoirs_of_Lee_Kuan.html?id=9m5PBAAAQBAJ",
+              "title": "The Singapore Story: Memoirs of Lee Kuan Yew - Lee Kuan Yew - Google Books",
+              "content": "|  |\n\n| Preface |\n| Acknowledgements |\n| Suddenly Independence |\n| Growing |\n| The Japanese Invaders |\n| After the Liberation |\n| My Cambridge Days |\n| Work Wedding and Politics |\n\n|  |\n\n| Enter the |\n| Round One to the Communists |\n| Marshall Accentuates the Crisis |\n| A Fiasco in London 14 Exit Marshall Enter Lim Yew Hock |\n| Threequarters Independent |\n| Flushing Out the Communists |\n| Rendezvous with the Plen |\n| Election 1959 We Fight to |\n\n|  | [...] against first the communists and later the communalists – in parliament, on the streets and through the media. Drawing on unpublished Cabinet papers, archives in Singapore, Britain, Australia, New Zealand and the United States, as well as personal correspondence, he gives us a vivid picture of how others viewed him: determined (“Lee will bluff, bully and blackmail up to the eleventh hour”), motivated (“Choo knew I sweated blood to master Hokkien”), ambitious (“He would think himself as [...] The Singapore Story is the first volume of the memoirs of Lee Kuan Yew, the man who planted the island state of Singapore firmly on the map of the world. It was first published in 1999. In intimate detail, Lee recounts the battles against colonialists, communists and communalists that led to Singapore’s independence. With consummate political skill, he countered adversaries, sometimes enlisting their help, at others opposing them, in the single-minded pursuit of Singapore’s interests. We read",
+              "score": 0.53607005,
+              "raw_content": null,
+              "id": "5d4df3-00"
+            },
+            {
+              "url": "https://books.google.com/books/about/The_Singapore_Story.html?id=2eJuAAAAMAAJ",
+              "title": "The Singapore Story: Memoirs of Lee Kuan Yew - Kuan Yew Lee - Google Books",
+              "content": "Suddenly, independence -- Growing up -- Japanese invaders -- After the liberation -- My Cambridge days -- Work, wedding and politics -- My first clashes with the government -- World of the Chinese-educated -- Enter the PAP -- Marshall accentuates the crisis -- Fiasco in London -- Election 1959-we fight to win -- Trounced in Hong Lim -- Tunku's merger bombshell -- Eden Hall Tea Party -- Communists exposed -- Getting to know the Tunku -- Europe beckons Britain -- Pressure from Sukarno -- Bitter [...] Sukarno -- Bitter run-up to Malaysia -- Singapore declares independence -- Konfrontasi -- Winning friends in Africa -- Quest for a Malaysian Malaysia -- Tunku wants us out. [...] |  |  |\n---|\n| Preface | 8 |\n| Acknowledgements | 10 |\n\n|  |  |\n---|\n| Suddenly Independence | 13 |\n| Copyright |  |",
+              "score": 0.49924275,
+              "raw_content": null,
+              "id": "ca538d-01"
+            },
+            {
+              "url": "https://books.google.com/books/about/The_Singapore_Story.html?id=_V26AAAAIAAJ",
+              "title": "The Singapore Story: Memoirs of Lee Kuan Yew - Kuan Yew Lee - Google Books",
+              "content": "Title: The Singapore Story: Memoirs of Lee Kuan Yew - Kuan Yew Lee - Google Books\nScreen reader users: click this link for accessible mode. Accessible mode has the same essential features but works better with your reader. ### Shop for Books on Google Play. Browse the world's largest eBookstore and start reading today on the web, tablet, phone, or ereader. Go to Google Play Now ». | The Singapore Story: Memoirs of Lee Kuan Yew, Volume 1 Front Cover  Kuan Yew Lee  Prentice-Hall, 1998 - Biography & Autobiography - 680 pages  Visionary? Lee Kuan Yew, the long-time leader of Singapore, has been called all these things, and more. In these vivid memoirs, Lee takes a profoundly personal look back at the events that led to Singapore's independence and shaped its struggle for success. And, as always, he lets the chips fall where they may.In intimate detail, Lee recounts Singapore's unforgettable history. You'll be with Lee as he leads striking unionists against the colonial government; shares tea and rounds of golf with key players in Britain and Malaya; and drinks warm Anchor beer with leaders of the communist underground at secret midnight meetings. From British colonial rule through Japanese occupation in World War II, Communist insurrection, riots, independence -- and the struggles that followed -- few political memoirs anywhere have been this blunt, or this fascinating.Anyone interested in the political history of Singapore, Asia, and the modern world. ### From inside the book. ### Other editions - View all. | The Singapore Story: Memoirs of Lee Kuan Yew Lee Kuan Yew Limited preview - 2012 |. | The Singapore Story: Memoirs of Lee Kuan Yew, Volume 1 Kuan Yew Lee Snippet view - 1998 |. | The Singapore Story: Memoirs of Lee Kuan Yew Kuan Yew Lee Snippet view - 1998 |. ### References to this book. | The Political Economy of the Asian Financial Crisis Stephan Haggard Limited preview - 2000 |. | Title | The Singapore Story: Memoirs of Lee Kuan Yew, Volume 1 *The Singapore Story: Memoirs of Lee Kuan Yew*, Kuan Yew Lee |. About Google Books - Privacy Policy - Terms of Service - Information for Publishers - Report an issue - Help - Google Home.",
+              "score": 0.48282537,
+              "raw_content": null,
+              "id": "ca3ac8-02"
+            },
+            {
+              "url": "https://books.google.com/books/about/From_Third_World_to_First.html?id=81R-QgAACAAJ",
+              "title": "The Singapore Story: Memoirs of Lee Kuan Yew - Kuan Yew Lee - Google Books",
+              "content": "Title: The Singapore Story: Memoirs of Lee Kuan Yew - Kuan Yew Lee - Google Books\nScreen reader users: click this link for accessible mode. Accessible mode has the same essential features but works better with your reader. ## Books. ### Shop for Books on Google Play. Browse the world's largest eBookstore and start reading today on the web, tablet, phone, or ereader. Go to Google Play Now ». | The Singapore Story: Memoirs of Lee Kuan Yew, Volume 2 Front Cover  Kuan Yew Lee  Singapore Press Holdings, 1998 - Biography & Autobiography - 778 pages  Lee Kuan Yew presided over the transformation of Singapore from a fractious and squalid colonial backwater into one of the shining jewels of Asia. In less than half a century, through economic and social engineering, Singapore has melded a multi-ethnic, multi-racial population into a thriving, safe and productive society that boasts the world's busiest maritime port, nearly nonexistent unemployment, and a lower infant mortality rate than the United States. In this volume that chronicles the social and economic triumphs that made headlines around the world, Lee Kuan Yew reveals the strategies that made him one of the world's most powerful elder statesmen, and takes a look at the burgeoning economic and political might of China and its portents for the future. ### Bibliographic information. | Title | The Singapore Story: Memoirs of Lee Kuan Yew, Volume 2 *Volume 2 of From Third World to First: The Singapore Story : 1965-2000 : Memoirs of Lee Kuan Yew*, Henry Kissinger *Volume 2 of Memoirs “of Lee Kuan Yew”: From Third World to First : the Singapore Story: 1965-2000*, Kuan Yew Lee *The Singapore Story: Memoirs of Lee Kuan Yew*, Kuan Yew Lee |. | Publisher | Singapore Press Holdings, 1998 |. | Subjects | Biography & Autobiography  ›    Biography & Autobiography / General |. | Export Citation | BiBTeX EndNote RefMan |. About Google Books - Privacy Policy - Terms of Service - Information for Publishers - Report an issue - Help - Google Home.",
+              "score": 0.45719728,
+              "raw_content": null,
+              "id": "1f3050-03"
+            },
+            {
+              "url": "https://books.google.com/books/about/The_Singapore_Story.html?id=81R-QgAACAAJ",
+              "title": "The Singapore Story: Memoirs of Lee Kuan Yew - Kuan Yew Lee - Google Books",
+              "content": "Title: The Singapore Story: Memoirs of Lee Kuan Yew - Kuan Yew Lee - Google Books\nScreen reader users: click this link for accessible mode. Accessible mode has the same essential features but works better with your reader. ## Books. ### Shop for Books on Google Play. Browse the world's largest eBookstore and start reading today on the web, tablet, phone, or ereader. Go to Google Play Now ». | The Singapore Story: Memoirs of Lee Kuan Yew, Volume 2 Front Cover  Kuan Yew Lee  Singapore Press Holdings, 1998 - Biography & Autobiography - 778 pages  Lee Kuan Yew presided over the transformation of Singapore from a fractious and squalid colonial backwater into one of the shining jewels of Asia. In less than half a century, through economic and social engineering, Singapore has melded a multi-ethnic, multi-racial population into a thriving, safe and productive society that boasts the world's busiest maritime port, nearly nonexistent unemployment, and a lower infant mortality rate than the United States. In this volume that chronicles the social and economic triumphs that made headlines around the world, Lee Kuan Yew reveals the strategies that made him one of the world's most powerful elder statesmen, and takes a look at the burgeoning economic and political might of China and its portents for the future. ### Bibliographic information. | Title | The Singapore Story: Memoirs of Lee Kuan Yew, Volume 2 *Volume 2 of From Third World to First: The Singapore Story : 1965-2000 : Memoirs of Lee Kuan Yew*, Henry Kissinger *Volume 2 of Memoirs “of Lee Kuan Yew”: From Third World to First : the Singapore Story: 1965-2000*, Kuan Yew Lee *The Singapore Story: Memoirs of Lee Kuan Yew*, Kuan Yew Lee |. | Publisher | Singapore Press Holdings, 1998 |. | Subjects | Biography & Autobiography  ›    Biography & Autobiography / General |. | Export Citation | BiBTeX EndNote RefMan |. About Google Books - Privacy Policy - Terms of Service - Information for Publishers - Report an issue - Help - Google Home.",
+              "score": 0.45719728,
+              "raw_content": null,
+              "id": "8e2669-04"
+            },
+            {
+              "url": "https://books.google.com/books/about/The_Singapore_Story.html?id=XCDdAAAAIAAJ",
+              "title": "The Singapore Story: Memoirs of Lee Kuan Yew - Kuan Yew Lee - Google Books",
+              "content": "Visionary? Authoritarian? Model for the West? Lee Kuan Yew, the long-time leader of Singapore, has been called all these things, and more. In these vivid memoirs, Lee takes a profoundly personal look back at the events that led to Singapore's independence and shaped its struggle for success. And, as always, he lets the chips fall where they may.In intimate detail, Lee recounts Singapore's unforgettable history. You'll be with Lee as he leads striking unionists against the colonial government; [...] government; shares tea and rounds of golf with key players in Britain and Malaya; and drinks warm Anchor beer with leaders of the communist underground at secret midnight meetings. From British colonial rule through Japanese occupation in World War II, Communist insurrection, riots, independence -- and the struggles that followed -- few political memoirs anywhere have been this blunt, or this fascinating.Anyone interested in the political history of Singapore, Asia, and the modern world. [...] |  |  |\n---|\n| Preface | 8 |\n| Acknowledgements | 10 |\n\n|  |  |\n---|\n| Suddenly Independence | 13 |\n| Copyright |  |",
+              "score": 0.44679642,
+              "raw_content": null,
+              "id": "497056-05"
+            },
+            {
+              "url": "https://www.nlb.gov.sg/main/article-detail?cmsuuid=5d7ebff1-0403-42bc-8f11-eee9f5967755",
+              "title": "Lee Kuan Yew",
+              "content": "Lee Kuan Yew, _The Singapore Story: Memoirs of Lee Kuan Yew_ (Singapore: Times Editions; Singapore Press Holdings, 1998), 26–27, 29, 35, 115, 394–98, 664–66. (Call no. RSING 959.57 LEE-[HIS])  \n  \nLee Kuan Yew,_From Third World to First: The Singapore Story, 1965–2000: Memoirs of Lee Kuan Yew_ (Singapore: Times Editions; Singapore Press Holdings, 2000), 96–97, 242–43. (Call no. RSING 959.57092 LEE-[HIS]) [...] Tom Plate, _Conversations With Lee Kuan Yew: Citizen Singapore: How To Build a Nation_ (Singapore: Marshall Cavendish Editions, 2010). (Call no. RSING 959.5705092 PLA-[HIS])  \n  \nS. J. Rodringuez, ed., _Lee Kuan Yew in His Own Words, Book 1, 1959 to 1970_ (Singapore: SJ & Gavin International, 2003). (Call no. RSING 959.57092 LEE-[HIS])  \n  \n_Success Stories: Lee Kuan Yew_ (Hong Kong: Radio Television Hong Kong, 2002), video recording. (Call no. RSING 959.57050924 SUC-[HIS]) [...] Overview Overview about Institutions and Subsidaries.\n       National Archives of Singapore Custodian of Singapore's collective memory, ranging from government files, private memoirs, historical maps and more.\n       National Library Singapore Singapore's national library with the largest public reference collection covering social sciences, local works and more.",
+              "score": 0.44552952,
+              "raw_content": null,
+              "id": "84e395-06"
+            },
+            {
+              "url": "https://reference.nlb.gov.sg/guides/singapore/people/lee-kuan-yew",
+              "title": "Lee Kuan Yew",
+              "content": "Title: Lee Kuan Yew\n# **Lee Kuan Yew**. # Lee Kuan Yew. *A Chance of A Lifetime: Lee Kuan Yew and the Physical Transformation of Singapore*. RSING 959.57051092 LEE-[HIS]) |. *The Wit & Wisdom of Lee Kuan Yew*. RSING 959.57051092 LEE-[HIS]) |. *Lee Kuan Yew: Hard truths to Keep Singapore Going*. RSING 959.5705092 LEE-[HIS]) |. *Lee Kuan Yew: The Man and His Ideas*. *The Big Ideas of Lee Kuan Yew*. *Lee Kuan Yew: The Critical Years (1971-1978)*. *Lee Kuan Yew: The Crucial Years*. *Garden City Singapore: The Legacy of Lee Kuan Yew*. | *Lee Kuan Yew: A Pictorial Biography*. RSING 959.5705 LEE-[HIS]) |. *From Third World to First: the Singapore Story, 1965-2000: Memoirs of Lee Kuan Yew*. RSING 959.5705092 LEE-[HIS]) |. *Lee Kuan Yew, My Lifelong Challenge: Singapore’s Bilingual Journey*. RSING 959.5704 LEE-[HIS]) |. *The Singapore Story: Memoirs of Lee Kuan Yew*. RSING 959.5705092 LEE-[HIS]) |. RSING 959.5705092 LEE-[HIS]) |. *Conversations with Lee Kuan Yew: Citizen Singapore: How to Build A Nation*. *Lee Kuan Yew: A Tribute*. RSING 959.5705092 LEE-[HIS]) |. RSING 959.5705092 LEE-[HIS]) |. *The Man of Firsts: Lee Kuan Yew*. *Lee Kuan Yew: A Life in Pictures*. RSING 959.5705092 LEE-[HIS]) |. *Angin perubahan: delapan ucapan Saudara Lee Kuan Yew, Perdana Menteri Singapura, mengenai kedudukan politik sekarang* [Winds of change: Eight speeches by Mr Lee Kuan Yew, Prime Minister of Singapore, on the present political situation]. *Kisah Singapura: memoir Lee Kuan Yew* [The Singapore story: memoirs of Lee Kuan Yew]. *Li Guangyao chuan: yi gi ren he yi ge shi dai* 李光耀传: 一个人和一个时代 [A biography of Lee Kuan Yew]. *Li Guangyao hui yi lu 1923-1965* 李光耀回忆录 1923-1965 [Memoirs of Lee Kuan Yew 1923-1965]. *Li Guangyao hui yi lu 1965-2000* 李光耀回憶錄 1965-2000 [Memoirs of Lee Kuan Yew 1965-2000]. *Li Guangyao hui yi lu: wo yi sheng de tiao zhan: Xinjiapo shuang yu zhi lu* 李光耀回忆录: 我一生的挑战: 新加坡双语之路 [Memoirs of Lee Kuan Yew: My Lifelong Challenge: Singapore’s Bilingual Journey]. *Li Guangyao chuan ji* 李光耀传记 [Biography of Lee Kuan Yew]. *Li Guangyao zhuan* 李光耀传 [Biography of Lee Kuan Yew]. *Vālar̲ivu pēcukir̲atu: Lī Kuvān̲ Yū: Ciṅkappūrin̲ katai: oru mīḷāyvu* வாலறிவு பேசுகிறது: லீ குவான் யூ: சிங்கப்பூரின் கதை: ஒரு மீளாய்வு [Wisdom speaks: Lee Kuan Yew: the story of Singapore: a review].",
+              "score": 0.4327225,
+              "raw_content": null,
+              "id": "5da0bd-07"
+            },
+            {
+              "url": "https://reference.nlb.gov.sg/singapore/people/lee-kuan-yew",
+              "title": "Lee Kuan Yew | National Library of Singapore Reference Guides",
+              "content": "Lee, Kuan Yew. From Third World to First: the Singapore Story, 1965-2000: Memoirs of Lee Kuan Yew (opens in new tab). Memorial edition. Singapore: Marshall Cavendish Editions and Straits Times Press, 2015. (Call no. RSING 959.5705092 LEE-\\[HIS])\n\nA book cover features a portrait of Lee Kuan Yew, with the title \"My Lifelong Challenge\" and \"Singapore's Bilingual Journey.\" [...] Mohd Guntor Sadali and Jamilah Mohd Hassan, eds. Kisah Singapura: memoir Lee Kuan Yew (opens in new tab) \\[The Singapore story: memoirs of Lee Kuan Yew]. Singapore: Times Media and Singapore Press Holdings, 2001. (Call no. Malay RSING 959.57 LEE-\\[HIS])\n\n## Publications in Mandarin\n\nThis book cover features a portrait of an older Asian man against a dark background, with prominent red and blue text. A red circular logo with \"SG 50\" is also visible. [...] Lee, Kuan Yew 李光耀. Li Guangyao hui yi lu 1923-1965 (opens in new tab) 李光耀回忆录 1923-1965 \\[Memoirs of Lee Kuan Yew 1923-1965]. Singapore: Xinjiapo lian he zao bao 新加坡联合早报, 1998. (Call no. Chinese RSING 959.57 LGY-\\[HIS])\n\nThe book cover features a collage of images, including historical photos of Lee Kuan Yew in public appearances, with large Chinese characters.",
+              "score": 0.4147803,
+              "raw_content": null,
+              "id": "daf504-08"
+            },
+            {
+              "url": "https://books.google.com/books/about/The_Singapore_Story.html?id=DaGSrgEACAAJ",
+              "title": "The Singapore Story: Memoirs of Lee Kuan Yew - Kuan Yew Lee - Google Books",
+              "content": "Title: The Singapore Story: Memoirs of Lee Kuan Yew - Kuan Yew Lee - Google Books\nScreen reader users: click this link for accessible mode. Accessible mode has the same essential features but works better with your reader. ## Books. | The Singapore Story: Memoirs of Lee Kuan Yew Front Cover  Kuan Yew Lee  Marshall Cavendish Editions, 2015 - Prime ministers - 386 pages |. # The Singapore Story: Memoirs of Lee Kuan Yew. ### Other editions - View all. |  | The Singapore Story (Student Edition): Memoirs of Lee Kuan Yew Lee Kuan Yew Limited preview - 2015 |  |. ### Bibliographic information. | Title | The Singapore Story: Memoirs of Lee Kuan Yew |. | Publisher | Marshall Cavendish Editions, 2015 |. | Export Citation | BiBTeX EndNote RefMan |.",
+              "score": 0.39239502,
+              "raw_content": null,
+              "id": "20f6e8-09"
+            }
+          ],
+          "response_time": 3.2,
+          "request_id": "dae52837-7ebc-4fff-9cd8-624942c31290"
+        },
+        "pairedItem": {
+          "item": 3
+        }
+      }
+    ],
+    "Filter & Deduplication": [
+      {
+        "json": {
+          "title": "TRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW'S INTERVIEW WITH ARNAUD DE BORCHGRAVE OF UPI ON 2 FEBRUARY 2008 AT ISTANA",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/20080215994.htm",
+          "domain": "nas.gov.sg",
+          "snippet": "Mr Lee:  Who will win?  Hillary or Obama?\n\n \n\nQ:  I think Obama.\n\n \n\nMr Lee:  You think so?  Hillary has the resources and the networks.\n\n \n\nQ:  Yes, but hes coming on very strong, sir.  Hes very good, hes got a beautiful manipulation of the English language, which helps.  We havent had someone like that for a long time and I think more and more people are\n\n \n\nMr Lee:  But the momentum is coming too late for him, isnt it?\n\n \n\nQ:  You think so, sir? [...] Mr Lee:  In his life?\n\n \n\nQ:  In his life.  When he comes into my office at nine oclock in the morning and he will say, guess what I read in the Singapore Straits Times today?  Hes covered the whole world on the Internet but never held a newspaper in his hands.\n\n \n\nMr Lee:  Oh dear.\n\n \n\nQ:  I know and you see that crisis in American newspapers everyday.\n\n \n\nMr Lee:  So, I am a dinosaur.\n\n \n\nQ:  Well, sir, I read seven newspapers everyday.  So, Im worse than a dinosaur. [...] Q:  What should we do in your judgment, sir, about the nuclear ambitions of Iran?\n\n \n\nMr Lee:  I think its a hell of another mess.  It may well be unstoppable now, you know.\n\n \n\nQ:  Thats my view.  The Shah told me that one day, Iran would be a nuclear power.  He told me that in 1972.",
+          "relevance_score": 0.72603726,
+          "search_query": "Lee Kuan Yew interviews and dialogues transcript",
+          "file_type": "html",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/20100920006/transcript_of_minister_mentor_lee_kuan_yew.pdf",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/20100920006/transcript_of_minister_mentor_lee_kuan_yew.pdf",
+          "domain": "nas.gov.sg",
+          "snippet": "1 TRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW’S INTERVIEW WITH SETH MYDANS OF NEW YORK TIMES & IHT ON 1 SEPTEMBER 2010. Mr Lee: “Thank you. When you are coming to 87, you are not very happy..” Q: “Not. Well you should be glad that you‟ve gotten way past where most of us will get.” Mr Lee: “That is my trouble. So, when is the last leaf falling?” Q: “Do you feel like that, do you feel like the leaves are coming off?” Mr Lee: “Well, yes. I mean I can feel the gradual decline of energy and vitality [...] said Don Quixote was your favourite?” Mr Lee: “Yes, I was just given the book, Don Quixote, a new translation.” Q: “But people might find that ironic because he was fantasist who did not realistically choose his projects and you are sort of the opposite?” Mr Lee: “No, no, you must have something fanciful and a flight of fancy. I had a colleague Rajaratnam who read Sci-Fi for his leisure.”‟ Q: “And you?”: Mr Lee: “No, I do not believe in Sci-Fi.” Q: “But you must have something to fantasise.” Mr [...] Q: “Converted your father?” Mr Lee: “Yes.” Q: “Well this happens when you get close to the end.” Mr Lee: “Well, but I do not know whether my father agreed. At that time he may have been beyond making a rational decision. My brother assumed that he agreed and converted him.” Q: “But…” 4 Mr Lee: “I am not converted.” Q: “But when you reach that stage, you may wonder more than ever what is next?” Mr Lee: “Well, what is next, I do not know. Nobody has ever come back. The Muslims say that there are",
+          "relevance_score": 0.7221353,
+          "search_query": "Lee Kuan Yew interviews and dialogues transcript",
+          "file_type": "pdf",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "http://www.nas.gov.sg/archivesonline/data/pdfdoc/20100920006/transcript_of_minister_mentor_lee_kuan_yew.pdf",
+          "url": "http://www.nas.gov.sg/archivesonline/data/pdfdoc/20100920006/transcript_of_minister_mentor_lee_kuan_yew.pdf",
+          "domain": "nas.gov.sg",
+          "snippet": "1 TRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW’S INTERVIEW WITH SETH MYDANS OF NEW YORK TIMES & IHT ON 1 SEPTEMBER 2010. Mr Lee: “Thank you. When you are coming to 87, you are not very happy..” Q: “Not. Well you should be glad that you‟ve gotten way past where most of us will get.” Mr Lee: “That is my trouble. So, when is the last leaf falling?” Q: “Do you feel like that, do you feel like the leaves are coming off?” Mr Lee: “Well, yes. I mean I can feel the gradual decline of energy and vitality [...] said Don Quixote was your favourite?” Mr Lee: “Yes, I was just given the book, Don Quixote, a new translation.” Q: “But people might find that ironic because he was fantasist who did not realistically choose his projects and you are sort of the opposite?” Mr Lee: “No, no, you must have something fanciful and a flight of fancy. I had a colleague Rajaratnam who read Sci-Fi for his leisure.”‟ Q: “And you?”: Mr Lee: “No, I do not believe in Sci-Fi.” Q: “But you must have something to fantasise.” Mr [...] Q: “Converted your father?” Mr Lee: “Yes.” Q: “Well this happens when you get close to the end.” Mr Lee: “Well, but I do not know whether my father agreed. At that time he may have been beyond making a rational decision. My brother assumed that he agreed and converted him.” Q: “But…” 4 Mr Lee: “I am not converted.” Q: “But when you reach that stage, you may wonder more than ever what is next?” Mr Lee: “Well, what is next, I do not know. Nobody has ever come back. The Muslims say that there are",
+          "relevance_score": 0.7216451,
+          "search_query": "Lee Kuan Yew interviews and dialogues transcript",
+          "file_type": "pdf",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "Interview by MM Lee Kuan Yew with Seth Mydans of New York Times & IHT (Sep 2010) | Prime Minister's Office Singapore",
+          "url": "https://www.pmo.gov.sg/Newsroom/transcript-minister-mentor-lee-kuan-yews-interview-seth-mydans-new-york-times-iht-1",
+          "domain": "pmo.gov.sg",
+          "snippet": "Transcript of Minister Mentor Lee Kuan Yew’s interview with Seth Mydans of New York Times & IHT on 1 September 2010.\n\nThis article has been migrated from an earlier version of the site and may display formatting inconsistencies.\n\nMM Lee Kuan Yew: Thank you. When you are coming to 87, you are not very happy.\n\nSeth Mydans (New York Times & IHT): Not. Well you should be glad that you’ve gotten way past where most of us will get.\n\nMM Lee: That is my trouble. So, when is the last leaf falling? [...] Mr Mydans: Do you feel like that, do you feel like the leaves are coming off?\n\nMM Lee: Well, yes. I mean I can feel the gradual decline of energy and vitality and I mean generally every year when you know you are not on the same level as last year. But that is life.\n\nMr Mydans: My mother used to say never get old.\n\nMM Lee: Well, there you will try never to think yourself old. I mean I keep fit, I swim, I cycle.\n\nMr Mydans: And yoga, is that right? Meditation?\n\nMM Lee: Yes. [...] Mr Mydans: Converted your father?\n\nMM Lee: Yes.\n\nMr Mydans: Well this happens when you get close to the end.\n\nMM Lee: Well, but I do not know whether my father agreed. At that time he may have been beyond making a rational decision. My brother assumed that he agreed and converted him.\n\nMr Mydans: But…\n\nMM Lee: I am not converted.\n\nMr Mydans: But when you reach that stage, you may wonder more than ever what is next?",
+          "relevance_score": 0.6943027,
+          "search_query": "Lee Kuan Yew interviews and dialogues transcript",
+          "file_type": "html",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "Transcript of FEER's Interview with Senior Minister Lee Kuan Yew on 26 May 2000",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/2000060202.htm",
+          "domain": "nas.gov.sg",
+          "snippet": "SM LEE: Thats the crucial issue. I told Chiang Ching-kuo in mid-1980s: \"Why are you stopping your Chinese from going over?\" I made that same mistake until I visited China in 1976. I knew after that visit how stupid I was to rely on intelligence reports that Singaporeans would be subverted if they visit China. Any Singaporean visiting China would know that it's not for him. I said to Chiang, you've the opportunity to influence China's evolution. You've got professors who can go over and hold [...] SM LEE: Regional countries all support the one-China policy because they want to avoid what they fear is a costly and unnecessary conflict. They are concerned that the present stand-off makes China develop its amphibious and air forces to compel Taiwan to talk about reunification. Whether or not these forces are eventually used is another matter.\n\nREVIEW: So, this would focus the minds of the Taiwanese? [...] SM LEE: Yes. As I said to him (Lee), look, if they don't disintegrate, at some point you will have to talk. If they do disintegrate, whatever you have agreed will become invalid. But he was determined to push as far away from China as possible and showed it. Beijing responded by circumscribing Taiwan internationally. Now it's a difficult situation.",
+          "relevance_score": 0.6796041,
+          "search_query": "Lee Kuan Yew interviews and dialogues transcript",
+          "file_type": "html",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "Interview by MM Lee Kuan Yew with Seth Mydans of New York Times & IHT (Sep 2010) | Prime Minister's Office Singapore",
+          "url": "https://www.pmo.gov.sg/newsroom/transcript-minister-mentor-lee-kuan-yews-interview-seth-mydans-new-york-times-iht-1",
+          "domain": "pmo.gov.sg",
+          "snippet": "Trusted websites (opens in new tab)\n\n# Interview by MM Lee Kuan Yew with Seth Mydans of New York Times & IHT (Sep 2010)\n\n12 September 2010\n\nPeople\n\nMM Lee Kuan Yew\n\nTopics\n\nFounding Fathers\n\nGovernance\n\nMulti-racial and multi-religious society\n\nTranscript of Minister Mentor Lee Kuan Yew’s interview with Seth Mydans of New York Times & IHT on 1 September 2010.\n\nThis article has been migrated from an earlier version of the site and may display formatting inconsistencies. [...] MM Lee Kuan Yew: Thank you. When you are coming to 87, you are not very happy.\n\nSeth Mydans (New York Times & IHT): Not. Well you should be glad that you’ve gotten way past where most of us will get.\n\nMM Lee: That is my trouble. So, when is the last leaf falling?\n\nMr Mydans: Do you feel like that, do you feel like the leaves are coming off? [...] MM Lee: Well, yes. I mean I can feel the gradual decline of energy and vitality and I mean generally every year when you know you are not on the same level as last year. But that is life.\n\nMr Mydans: My mother used to say never get old.\n\nMM Lee: Well, there you will try never to think yourself old. I mean I keep fit, I swim, I cycle.\n\nMr Mydans: And yoga, is that right? Meditation?\n\nMM Lee: Yes.\n\nMr Mydans: Tell me about meditation?",
+          "relevance_score": 0.6668223,
+          "search_query": "Lee Kuan Yew interviews and dialogues transcript",
+          "file_type": "html",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "transcript of speech by mr. lee kuan yew on",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19661124c.pdf",
+          "domain": "nas.gov.sg",
+          "snippet": "1 TRANSCRIPT OF SPEECH BY MR. LEE KUAN YEW ON \"ACADEMIC FREEDOM AND SOCIAL RESPONSIBILITY\" AT THE HISTORICAL SOCIETY, UNIVERSITY OF SINGAPORE HELD ON 24TH NOVEMBER, 1966. [...] LKY/1966/LKYl124A.DOC [...] ancient history of Greece and the Egyptians when, in fact, man is reaching out for the moon and the stars?",
+          "relevance_score": 0.65951484,
+          "search_query": "Lee Kuan Yew historical speeches transcripts",
+          "file_type": "pdf",
+          "collected_at": "2026-12-06T06:54:11.364Z"
+        }
+      },
+      {
+        "json": {
+          "title": "transcript of speech by the prime minister, mr. lee kuan yew, at the ...",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19680907.pdf",
+          "domain": "nas.gov.sg",
+          "snippet": "1 lky\\1968\\lky0907.doc TRANSCRIPT OF SPEECH BY THE PRIME MINISTER, MR. LEE KUAN YEW, AT THE REUNION DINNER OF ST. ANDREW’S OLD BOYS’ ASSOCIATION ON 7TH SEPTEMBER, 1968 Mr. President, Ladies and Gentlemen, All new countries face the grave problem of identity. For they invariably embrace more than one race or tribe within their natural boundaries inherited from a colonial power. Recently someone asked in the newspaper, “What is a Singaporean? And if there is such a thing, then why ask what his [...] Empire. Once upon a time, if you were a citizen of Rome, even if you were not a Roman, then 2 lky\\1968\\lky0907.doc you were part of the system. For Roman citizenship was a concept that extended beyond ethnic boundaries. But when an empire is ended, over 100,000 Kenyans of Indian origin, who had opted for British nationality, found that the undertaking could not be met. [...] why ask what his race is?” If you ask an Ibo today, “Are you a Nigerian?”, I think it would be extremely difficult to get him to admit that he is. This problem arises whenever an era of relative stability comes to an end. When an empire comes to an end, with it ends all the universal concepts which an imperial system establishes between heterogeneous ethnic, cultural, linguistic and religious groups. This was what happened with the Roman Empire. So it is with the British Empire. Once upon a",
+          "relevance_score": 0.6572085,
+          "search_query": "Lee Kuan Yew historical speeches transcripts",
+          "file_type": "pdf",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "transcript of the speech by the prime minister mr. lee",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19651211c.pdf",
+          "domain": "nas.gov.sg",
+          "snippet": "1 lky\\1965\\lky1211c.doc TRANSCRIPT OF THE SPEECH BY THE PRIME MINISTER MR. LEE KUAN YEW, IN ENGLISH AT THE SERANGOON GARDENS CIRCUS ON SATURDAY, 11TH DECEMBER, 1965.\nFriends and fellow citizens, May I briefly sum up the points which I made (in Malay).\nFirst, the conditions obtained two and a half years ago, in June 1963, when I came here, and the conditions today are entirely different. The world has changed -- and changed very much for us. [...] 2 lky\\1965\\lky1211c.doc We wanted Malaysia to belong to all Malaysians. It led to a lot of trouble, a lot of debate, threats of blood-shed and so on. Finally, we got expelled. Never mind: that is not the end of the story. This is the beginning of a new chapter. [...] Now, to begin with, we are responsible for our own separate destiny: we are independent. Not that we sought it; but independence was thrust upon us. As the saying goes, \"Some are born great, some achieve greatness; some have greatness thrust upon them\". Similarly, we had independence thrust upon us ...\nAnd if it must be so, then I say, \"Right. So be it. It is mine: I keep it; I defend it -- for you, for me\". It belongs to all Singaporeans.",
+          "relevance_score": 0.64712954,
+          "search_query": "Lee Kuan Yew historical speeches transcripts",
+          "file_type": "pdf",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "transcript of speech by the prime minister, mr. lee kuan yew, at the ...",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19680824.pdf",
+          "domain": "nas.gov.sg",
+          "snippet": "1 lky\\1968\\lky0824.doc TRANSCRIPT OF SPEECH BY THE PRIME MINISTER, MR. LEE KUAN YEW, AT THE NATIONAL DAY CELEBRATIONS HELD AT THE INDIAN ASSOCIATION ON 24TH AUGUST, 1968 Mr. President, Friends and Fellow-citizens, Not many countries of the world have their people living a better and more peaceful life after taking over power from European colonial administration. Every time an empire comes to an end, instability, disturbance and turbulence follow. It is the business of finding a new equilibrium. [...] 2 lky\\1968\\lky0824.doc You know the troubles in Ceylon where language and religion became an issue. You know the history of the migrant community in Burma when they were asked to leave. You know the present troubles of Nigeria. And it all happened when the Roman Empire broke up. [...] 5 lky\\1968\\lky0824.doc In the years to come those who succeed you, as those who succeed me in office, should find this a more and more a homogenous community.\nNobody demands that we should all look like one another. Nobody demands that we should all be put in the melting pot and churned up into one uniform mass.\nBut we ought to be thinking the same thoughts about our common interests in the progress and prosperity of Singapore.",
+          "relevance_score": 0.6425446,
+          "search_query": "Lee Kuan Yew historical speeches transcripts",
+          "file_type": "pdf",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "TRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW’S INTERVIEW WITH …",
+          "url": "https://www.nas.gov.sg/archivesonline/speeches/record-details/8088cce2-115d-11e3-83d5-0050568939ad",
+          "domain": "nas.gov.sg",
+          "snippet": "Title: \n\nTRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW’S INTERVIEW WITH MARK JACOBSON FROM NATIONAL GEOGRAPHIC ON 6 JULY 2009 (FOR NATIONAL GEOGRAPHIC MAGAZINE JAN 2010 EDITION)\n\nCovering Date: \n\n06/07/2009\n\nSpeaker: \n\nLee, Kuan Yew\n\nDocument Number: \n\n20100104007\n\nConditions Governing Access: \n\nViewing permitted. Use and reproduction require written permission from copyright owner.\n\n Request a Copy \n\n Request a Copy \n\nProcessing of requests may require 3-5 working days [...] Related Speeches and Press Releases\n\nRelated records within Archives Online\n\nTRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW'S INTERVIEW WITH ARNAUD DE BORCHGRAVE OF UPI ON 2 FEBRUARY 2008 AT ISTANA\n\n...\n\nTRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW'S INTERVIEW WITH NIKKEI KEIZAI SHIMBUN ON 8 AUGUST 2005\n\n...\n\nTRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW’S INTERVIEW WITH SETH MYDANS OF NEW YORK TIMES & IHT ON 1 SEPTEMBER 2010\n\n... [...] ...\n\nTRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW'S INTERVIEW WITH ARNAUD DE BORCHGRAVE OF UPI ON 2 FEBRUARY 2008 AT ISTANA\n\n...\n\nTRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW'S INTERVIEW WITH HASLINDA AMIN OF BLOOMBERG NEWS ON 29 APRIL 2008 AT ISTANA\n\n...\n\n12345▶ Next 5\n\n Go To Page \n\n#### Explore the archives",
+          "relevance_score": 0.63906056,
+          "search_query": "Lee Kuan Yew interviews and dialogues transcript",
+          "file_type": "html",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "Prime Minister Lee Kuan Yew's Interview With BBC Programme ' …",
+          "url": "https://www.nas.gov.sg/archivesonline/audiovisual_records/record-details/5208c9a1-1164-11e3-83d5-0050568939ad",
+          "domain": "nas.gov.sg",
+          "snippet": "This tape consists of a voice-cast from London to Radio Hong Kong, Radio Singapore and Radio …\n #### Prime Minister Lee Kuan Yew's Interview With BBC, London\n\n  1) Recording of a 'World News' programme in Malay by a BBC (London) broadcaster.\n  2) Following the …\n\n ‹\n ›\n\n #### TRANSCRIPT OF MINISTER MENTOR LEE KUAN YEW'S INTERVIEW WITH KARISHMA VASWANI OF BBC ASIA BUSINESS REPORT ON 3 OCTOBER 2005\n\n  ...\n #### Prime Minister's Return from London - Members of the press [...] - To what extent has the Commonwealth become less valuable and interesting to PM Lee now that Britain does not have defence commitment in Southeast Asia?  \n  - Any progress made with regard to Rhodesia?  \n    \n  There are also light-hearted exchanges between the interviewer and PM Lee on the chain-smoking habit of Mr Harold Wilson, Britain's Prime Minister. [...] This is a recording of an interview given by PM Lee Kuan Yew for BBC's \"24 Hours Programme.\" The Prime Minister is in London for the 1969 Meeting of Commonwealth Prime Ministers.  \n    \n  Topics/questions include:  \n  - Whether the 1969 Meeting of Commonwealth Prime Minister has been worthwhile;  \n  - Anything useful done about Nigeria during the Meeting?  \n  - The subject of migration in East Africa;",
+          "relevance_score": 0.63815904,
+          "search_query": "Lee Kuan Yew interviews and dialogues transcript",
+          "file_type": "html",
+          "collected_at": "2026-12-06T06:54:11.368Z"
+        }
+      },
+      {
+        "json": {
+          "title": "TRANSCRIPT OF AN INTERVIEW GIVEN BY THE PRIME MINISTER, MR.  …",
+          "url": "https://www.nas.gov.sg/archivesonline/speeches/record-details/72f7653a-115d-11e3-83d5-0050568939ad",
+          "domain": "nas.gov.sg",
+          "snippet": "About Speeches and Press Releases\n\nList of Speakers\n\nOrdering\n\nFAQs\n\nContact Us\n\nPDF\n\nClick to view text of speech / press release\n\nSpeech\n\nSingapore. Ministry of Culture\n\nTRANSCRIPT OF AN INTERVIEW GIVEN BY THE PRIME MINISTER, MR. LEE KUAN YEW, TO MR. ALI HAMDI EL GAMAL, CHIEF EDITOR OF THE EGYPTIAN NEWSPAPER, AL-AHRAM, ON THE 7TH OF MARCH, 1977, AT THE ISTANA ANNEXE. THE INTERVIEW WAS PUBLISHED IN THE NEWSPAPER EARLY THIS MONTH (APRIL)\n\n07/03/1977\n\nLee, Kuan Yew\n\nINTERVIEW\n\nlky19770307",
+          "relevance_score": 0.6378207,
+          "search_query": "Lee Kuan Yew interviews and dialogues transcript",
+          "file_type": "html",
+          "collected_at": "2026-12-06T06:54:11.368Z"
+        }
+      },
+      {
+        "json": {
+          "title": "transcript of speech made by the prime minister, mr. lee kuan yew, at ...",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19660810.pdf",
+          "domain": "nas.gov.sg",
+          "snippet": "1 LKY/1966/LKY0810.DOC TRANSCRIPT OF SPEECH MADE BY THE PRIME MINISTER, MR.\nLEE KUAN YEW, AT QUEENSTOWN COMMUNITY CENTRE ON 10TH AUGUST, 1966. [...] 4 LKY/1966/LKY0810.DOC Seven years ago, when we took office, we were building primary schools just to give the boys and girls a place in school. But we are now building secondary schools and no more primary schools because we have enough of them. And, fortunately, the population is not increasing as rapidly as it used to. [...] Every year, we must use our time better than the average person uses it in this part of the world. And we can. What we have done in the past, we can improve and do better in the future.\n3 LKY/1966/LKY0810.DOC I do not think there is anything more important than to breed a generation that is conscious of what it has and what it must do to preserve and improve upon what it has.",
+          "relevance_score": 0.6327297,
+          "search_query": "Lee Kuan Yew historical speeches transcripts",
+          "file_type": "pdf",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "transcript of a speech made by the prime minister",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19651015.pdf",
+          "domain": "nas.gov.sg",
+          "snippet": "1 lky\\1965\\lky1015.doc TRANSCRIPT OF A SPEECH MADE BY THE PRIME MINISTER, MR. LEE KUAN YEW, WHEN HE OPENED TRADE UNION HOUSE AND SINGAPORE CONFERENCE HALL AT SHENTON WAY ON 15TH OCTOBER, 1965. [...] We are accustomed in Singapore to working overtime -- without claiming overtime: Ministers, permanent secretaries and the rest. They slapped the tariffs on Saturday. We worked that Saturday and Sunday, we clamped it down on Monday; and no overtime was asked for.\nI say to the world: nobody owes me a living; nobody owes my countrymen a living. But we intend to bail ourselves out. We are not looking for anybody to bail us out. [...] One of the most compelling factors why we went into Malaysia was because we wanted to have the broader base so that industrialisation and capital 5 lky\\1965\\lky1015.doc accumulation can take place with less sacrifice. But, it is not to be. We have got to do it the hard way.",
+          "relevance_score": 0.6304574,
+          "search_query": "Lee Kuan Yew historical speeches transcripts",
+          "file_type": "pdf",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "TRANSCRIPT OF SPEECH BY THE PRIME MINISTER, MR. LEE ...",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19681015b.pdf",
+          "domain": "nas.gov.sg",
+          "snippet": "1 lky\\1968\\lky1015B.doc TRANSCRIPT OF SPEECH BY THE PRIME MINISTER, MR. LEE KUAN YEW, AT THE STATE BANQUET GIVEN BY THE JAPANESE PRIME MINISTER, MR. EISAKU SATO, IN TOKYO ON 15TH OCTOBER, 1968 Mr. Prime Minister, Mrs. Sato, Your Excellencies, Ladies and Gentlemen, My wife and I would like to thank you and your government for the warm welcome and hospitality which we have received since we arrived yesterday. [...] the Far East from Hong Kong to a big one they built in Singapore in the 1930s. If in the next three years, our economic growth can be sustained at over 9% per annum as it has done in the last three years, then all should be well. [...] Mr. Prime Minister, you have referred to the changes that have taken and will yet take place in Southeast Asia. They are part of a tide of history. Our connections with the British, who founded Singapore, are many and of mutual benefit. The departure of their forces at present planned for the end of 1971 does not mean the end of the many economic, educational and cultural links of value to both. However, it will mean a slowing of our rate or economic growth until the slack has been taken up.",
+          "relevance_score": 0.62555254,
+          "search_query": "Lee Kuan Yew historical speeches transcripts",
+          "file_type": "pdf",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "1 LKY/1966/LKY0827.DOC",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19660827.pdf",
+          "domain": "nas.gov.sg",
+          "snippet": "1 LKY/1966/LKY0827.DOC TRANSCRIPT OF SPEECH BY THE PRIME MINISTER, MR. LEE KUAN YEW, AT THE INAUGURAL DINNER ORGANISED BY THE UNIVERSITY OF SINGAPORE BUSINESS ADMINISTRATION SOCIETY AT THE MANDARIN ROOM ON 27TH AUGUST, 1966.",
+          "relevance_score": 0.6173396,
+          "search_query": "Lee Kuan Yew historical speeches transcripts",
+          "file_type": "pdf",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "1 lky\\1965\\lky0613",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19650613.pdf",
+          "domain": "nas.gov.sg",
+          "snippet": "1 lky\\1965\\lky0613 TRANSCRIPT OF SPEECH MADE BY THE PRIME MINISTER MR. LEE KUAN YEW AT THE TANJONG KATONG SCHOOL DURING HIS TOUR OF MOUNTBATTEN CONSTITUENCY ON 13 JUNE, 1965. Friends and fellow citizens: I feel particularly reassured this morning going around Mountbatten, not by the official handshake but by the faces I see behind the official handshakes. This is very important you know - the verve, the spirit, the resolve of a people. You see, what has been going on for the last few months has",
+          "relevance_score": 0.6103373,
+          "search_query": "Lee Kuan Yew historical speeches transcripts",
+          "file_type": "pdf",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "transcript of a speech by the prime minister, mr. lee kuan",
+          "url": "https://www.nas.gov.sg/archivesonline/data/pdfdoc/lky19651108.pdf",
+          "domain": "nas.gov.sg",
+          "snippet": "1 lky\\1965\\lky1108.doc TRANSCRIPT OF A SPEECH BY THE PRIME MINISTER, MR. LEE KUAN YEW, AT THE OPENING CEREMONY OF EVERTON PARK HOUSING ESTATE ON 8TH NOVEMBER, 1965. [...] went'. There was the heap of discontented people, seething with revolt and violent revolution, causing riots, and when it came to the crunch 8 lky\\1965\\lky1108.doc and we said, \"Right, leave -- free land.\" they said, \"No. Please let me work in Singapore. It is a good life.\" And that is true. [...] world markets. In one year, more than 12,000 ships drop anchor in Singapore\". That is why you and I will be here a thousand years from now, unless you can take a pair of scissors and cut off Singapore and paste it in the South Pacific, then say \"solved\"; otherwise, we are here.",
+          "relevance_score": 0.6097566,
+          "search_query": "Lee Kuan Yew historical speeches transcripts",
+          "file_type": "pdf",
+          "collected_at": "2026-12-06T06:54:11.367Z"
+        }
+      },
+      {
+        "json": {
+          "title": "TRANSCRIPT OF PRIME MINISTER'S PRESS CONFERENCE ON SINGAPORE …",
+          "url": "https://www.nas.gov.sg/archivesonline/speeches/record-details/73605fdf-115d-11e3-83d5-0050568939ad",
+          "domain": "nas.gov.sg",
+          "snippet": "TRANSCRIPT OF THE PRIME MINISTER, MR. LEE KUAN YEW'S DISCUSSION WITH FIVE FOREIGN CORRESPONDENTS, RECORDED AT SBC ON 9 OCTOBER 1984\n  \nCONFERENCE/EXHIBITION/MEETING...\n\nTRANSCRIPT OF THE PRIME MINISTER, MR LEE KUAN YEW'S SPEECH AT THE POLITICAL STUDY CENTRE ON 16TH AUGUST, 1964, IN CONNECTION WITH THE SEMINAR ON \"THE CONCEPT OF DEMOCRACY\" ORGANISED BY THE JOINT COMMITTEE FOR RADIO COURSES.\n  \nCONFERENCE/EXHIBITION/MEETING... [...] Related Speeches and Press Releases\n\nRelated records within Archives Online\n\nTRANSCRIPT OF PRIME MINISTER'S PRESS INTERVIEW AT THE NAIROBI AIRPORT ON 13TH SEPTEMBER, 1970\n  \nINTERVIEW...\n\nTRANSCRIPT OF PRIME MINISTER, MR LEE KUAN YEW'S SPEECH AT THE QUAKERS' CONFERENCE OF YOUNG ASIAN LEADERS (1ST PLENARY MEETING) AT EUSOFF COLLEGE ON NOVEMBER 5, 1964.\n  \nCONFERENCE/EXHIBITION/MEETING... [...] TRANSCRIPT OF THE PRIME MINISTER, MR. LEE KUAN YEW, AT THE INSTITUTE OF ENGINEERS' DINNER, AT THE GOODWOOD PARK HOTEL, APRIL, 20, 1965\n  \nCONFERENCE/EXHIBITION/MEETING...\n\n1\n2\n3\n4\n5\n▶ Next 5\n\nGo To Page\n\n#### Explore the archives\n\nScroll to Top",
+          "relevance_score": 0.59960234,
+          "search_query": "Lee Kuan Yew interviews and dialogues transcript",
+          "file_type": "html",
+          "collected_at": "2026-12-06T06:54:11.368Z"
+        }
+      },
+      {
+        "json": {
+          "title": "The papers of Lee Kuan Yew : speeches, interviews and dialogues ...",
+          "url": "https://www.nlb.gov.sg/main/book-detail?cmsuuid=2278ffc2-2a22-48a8-8e54-e7b07c8528e0",
+          "domain": "nlb.gov.sg",
+          "snippet": "\"The volumes presented here show how Lee Kuan Yew has achieved his eminence. Containing ten volumes of speeches, press conferences and observations over a",
+          "relevance_score": 0.541227,
+          "search_query": "Lee Kuan Yew articles essays written by Lee Kuan Yew",
+          "file_type": "html",
+          "collected_at": "2026-12-06T06:54:11.368Z"
+        }
+      },
+      {
+        "json": {
+          "title": "The Singapore Story: Memoirs of Lee Kuan Yew - Lee Kuan Yew - Google Books",
+          "url": "https://books.google.com/books/about/The_Singapore_Story_Memoirs_of_Lee_Kuan.html?id=9m5PBAAAQBAJ",
+          "domain": "books.google.com",
+          "snippet": "|  |\n\n| Preface |\n| Acknowledgements |\n| Suddenly Independence |\n| Growing |\n| The Japanese Invaders |\n| After the Liberation |\n| My Cambridge Days |\n| Work Wedding and Politics |\n\n|  |\n\n| Enter the |\n| Round One to the Communists |\n| Marshall Accentuates the Crisis |\n| A Fiasco in London 14 Exit Marshall Enter Lim Yew Hock |\n| Threequarters Independent |\n| Flushing Out the Communists |\n| Rendezvous with the Plen |\n| Election 1959 We Fight to |\n\n|  | [...] against first the communists and later the communalists – in parliament, on the streets and through the media. Drawing on unpublished Cabinet papers, archives in Singapore, Britain, Australia, New Zealand and the United States, as well as personal correspondence, he gives us a vivid picture of how others viewed him: determined (“Lee will bluff, bully and blackmail up to the eleventh hour”), motivated (“Choo knew I sweated blood to master Hokkien”), ambitious (“He would think himself as [...] The Singapore Story is the first volume of the memoirs of Lee Kuan Yew, the man who planted the island state of Singapore firmly on the map of the world. It was first published in 1999. In intimate detail, Lee recounts the battles against colonialists, communists and communalists that led to Singapore’s independence. With consummate political skill, he countered adversaries, sometimes enlisting their help, at others opposing them, in the single-minded pursuit of Singapore’s interests. We read",
+          "relevance_score": 0.53607005,
+          "search_query": "Lee Kuan Yew memoirs authorized excerpts",
+          "file_type": "html",
+          "collected_at": "2026-12-06T06:54:11.368Z"
+        }
+      },
+      {
+        "json": {
+          "title": "The Papers of Lee Kuan Yew: Speeches, Interviews and ...",
+          "url": "https://www.nlb.gov.sg/main/about-us/press-room-and-publications/Our-Bookshelf/The-Papers-of-Lee-Kuan-Yew",
+          "domain": "nlb.gov.sg",
+          "snippet": "A compilation of all the speeches, interviews, and press conference presentations delivered by the late Prime Minister of Singapore Lee Kuan Yew",
+          "relevance_score": 0.5351592,
+          "search_query": "Lee Kuan Yew articles essays written by Lee Kuan Yew",
+          "file_type": "html",
+          "collected_at": "2026-12-06T06:54:11.368Z"
+        }
+      },
+      {
+        "json": {
+          "title": "Lee Kuan Yew",
+          "url": "https://www.nlb.gov.sg/main/article-detail?cmsuuid=5d7ebff1-0403-42bc-8f11-eee9f5967755",
+          "domain": "nlb.gov.sg",
+          "snippet": "Lee Kuan Yew, _The Singapore Story: Memoirs of Lee Kuan Yew_ (Singapore: Times Editions; Singapore Press Holdings, 1998), 26–27, 29, 35, 115, 394–98, 664–66. (Call no. RSING 959.57 LEE-[HIS])  \n  \nLee Kuan Yew,_From Third World to First: The Singapore Story, 1965–2000: Memoirs of Lee Kuan Yew_ (Singapore: Times Editions; Singapore Press Holdings, 2000), 96–97, 242–43. (Call no. RSING 959.57092 LEE-[HIS]) [...] Bertha Henson and Cherian George, “Between Close Friends,” _Straits Times_, 27 November 1990, 1. (From NewspaperSG)  \n  \nEdwin Lee, _Singapore: The Unexpected Nation_ (Singapore: Institute of Southeast Asian Studies, 2008), 182. (Call no. RSING 959.57 LEE-[HIS])  \n  \nLee Kuan Yew, “Choosing a Successful Successor,” _Petir_ (November 1990): 8. (Call no. RSING 329.95957 P) [...] Tom Plate, _Conversations With Lee Kuan Yew: Citizen Singapore: How To Build a Nation_ (Singapore: Marshall Cavendish Editions, 2010). (Call no. RSING 959.5705092 PLA-[HIS])  \n  \nS. J. Rodringuez, ed., _Lee Kuan Yew in His Own Words, Book 1, 1959 to 1970_ (Singapore: SJ & Gavin International, 2003). (Call no. RSING 959.57092 LEE-[HIS])  \n  \n_Success Stories: Lee Kuan Yew_ (Hong Kong: Radio Television Hong Kong, 2002), video recording. (Call no. RSING 959.57050924 SUC-[HIS])",
+          "relevance_score": 0.51180047,
+          "search_query": "Lee Kuan Yew articles essays written by Lee Kuan Yew",
+          "file_type": "html",
+          "collected_at": "2026-12-06T06:54:11.368Z"
+        }
+      }
+    ]
+  },
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Filter & Deduplication",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter & Deduplication": {
+      "main": [
+        [
+          {
+            "node": "Switch Document Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch Document Type": {
+      "main": [
+        [
+          {
+            "node": "Download PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Limit1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download PDF": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Normalize PDF Documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Limit1": {
+      "main": [
+        [
+          {
+            "node": "Download HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download HTML": {
+      "main": [
+        [
+          {
+            "node": "HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize PDF Documents": {
+      "main": [
+        [
+          {
+            "node": "Validate Documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Documents": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings Google Gemini": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Supabase Vector Store",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Default Data Loader": {
+      "ai_document": [
+        [
+          {
+            "node": "Supabase Vector Store",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recursive Character Text Splitter": {
+      "ai_textSplitter": [
+        [
+          {
+            "node": "Default Data Loader",
+            "type": "ai_textSplitter",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Supabase Vector Store",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase Vector Store": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "9945b0d2-4228-41ab-adb4-448170851874",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "3166923f5ba7c72a809683035efee0508a36585ce2ab85b3a6e56567b663e861"
+  },
+  "nodeGroups": [],
+  "id": "FHex3GIixy45LsKN",
+  "tags": []
+}
